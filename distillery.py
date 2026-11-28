@@ -16,31 +16,71 @@ from decouple import Config, Csv, RepositoryIni  # pypi: python-decouple
 
 import athanor
 import cascflow
+import backup
 
 parser = argparse.ArgumentParser(
-    description="Digital object preservation workflow for Caltech Archives."
+    description="Digital preservation and intake backup workflows for Caltech Archives."
 )
 parser.add_argument(
     "--settings",
     default=None,
     help="Path to settings.ini file (optional). Defaults to settings.ini next to distillery.py.",
 )
-subparsers = parser.add_subparsers(dest="command", required=True)
+subparsers = parser.add_subparsers(dest="workflow", required=True)
 
-# subcommand: validate
-validate_parser = subparsers.add_parser(
-    "validate", help="Validate connections, files, and data."
+
+def add_context_argument(subparser: argparse.ArgumentParser) -> None:
+    subparser.add_argument(
+        "--context", required=True, help="String. Supply a volume name."
+    )
+
+
+# workflow: preservation
+preservation_parser = subparsers.add_parser(
+    "preservation",
+    help="Preserve digital objects described in ArchivesSpace as OCFL objects.",
 )
-validate_parser.add_argument(
-    "--context", required=True, help="String. Supply a volume name."
+preservation_subparsers = preservation_parser.add_subparsers(
+    dest="command", required=True
+)
+add_context_argument(
+    preservation_subparsers.add_parser(
+        "validate", help="Validate connections, files, and data."
+    )
+)
+add_context_argument(
+    preservation_subparsers.add_parser(
+        "execute", help="Execute the preservation process."
+    )
 )
 
-# subcommand: execute
-execute_parser = subparsers.add_parser(
-    "execute", help="Execute the preservation process."
+# workflow: backup
+backup_parser = subparsers.add_parser(
+    "backup",
+    help="Back up deliveries on an intake volume exactly as received.",
 )
-execute_parser.add_argument(
-    "--context", required=True, help="String. Supply a volume name."
+backup_subparsers = backup_parser.add_subparsers(dest="command", required=True)
+add_context_argument(
+    backup_subparsers.add_parser(
+        "validate", help="Check the deliveries waiting to be backed up."
+    )
+)
+backup_execute_parser = backup_subparsers.add_parser(
+    "execute", help="Bag each delivery and move it where it is uploaded."
+)
+add_context_argument(backup_execute_parser)
+backup_execute_parser.add_argument(
+    "--reference",
+    help="String. Recorded with the batch and reported by finalize, such as an issue number.",
+)
+backup_finalize_parser = backup_subparsers.add_parser(
+    "finalize",
+    help="Record each confirmed bag in ArchivesSpace and move it to the top of the volume.",
+)
+add_context_argument(backup_finalize_parser)
+backup_finalize_parser.add_argument(
+    "--report",
+    help="Path. Write a JSON list of the bags finalized, or not, to this file.",
 )
 
 args = None
@@ -277,7 +317,7 @@ def validate_ocfl_storage_root() -> None:
         logger.error(message)
         for problem in problems:
             logger.error(f"❌ {problem}")
-        raise RuntimeError(message)
+        raise cascflow.ValidationFailed(message)
     logger.debug(f"✅ OCFL STORAGE ROOT CONFORMANT: {storage_root}")
 
 
@@ -325,7 +365,7 @@ def initialize_ocfl_storage_root() -> None:
         logger.error(message)
         for problem in problems:
             logger.error(f"❌ {problem}")
-        raise RuntimeError(message)
+        raise cascflow.ValidationFailed(message)
 
 
 def load_ocfl_inventory(object_root: Path, object_id: str) -> dict:
@@ -651,7 +691,7 @@ def validate_settings_for_preservation(settings_validation_results: dict) -> Non
         for setting in invalid:
             logger.error(f"❌ {setting['key']}: {setting['detail']}")
     if missing or invalid:
-        raise RuntimeError("❌ SETTINGS VALIDATION FAILED")
+        raise cascflow.ValidationFailed("❌ SETTINGS VALIDATION FAILED")
 
     logger.debug("✅ ALL REQUIRED SETTINGS ARE SET AND USABLE")
 
@@ -675,7 +715,7 @@ def validate_digital_files_for_preservation(validation_results: dict) -> None:
             logger.error(message)
             for conflict in conflicts:
                 logger.error(f"❌ {conflict}")
-            raise RuntimeError(message)
+            raise cascflow.ValidationFailed(message)
 
     # Return total bytes for one top-level archival-object entry.
     def get_entry_size_bytes(entry: Path) -> int:
@@ -761,7 +801,7 @@ def validate_digital_files_for_preservation(validation_results: dict) -> None:
                     f"({usage_ratio * 100:.1f}% of free space, "
                     f"projected free: {projected_free_bytes / (1024**3):.2f} GiB)"
                 )
-            raise RuntimeError(message)
+            raise cascflow.ValidationFailed(message)
 
     eligible_archival_objects = validation_results.get("eligible_archival_objects", {})
     ineligible_archival_objects = validation_results.get(
@@ -784,25 +824,25 @@ def validate_digital_files_for_preservation(validation_results: dict) -> None:
     if file_count == 0:
         message = "❌ NO FILES FOUND"
         logger.error(message)
-        raise FileNotFoundError(message)
+        raise cascflow.ValidationFailed(message)
     if ineligible_archival_objects:
         message = "❌ INELIGIBLE ARCHIVAL OBJECTS FOUND"
         logger.error(message)
         for ineligible_archival_object in ineligible_archival_objects:
             logger.error(f"❌ {ineligible_archival_object['detail']}")
-        raise RuntimeError(message)
+        raise cascflow.ValidationFailed(message)
     if nested_directories:
         message = "❌ NESTED DIRECTORIES FOUND"
         logger.error(message)
         for nested_directory in nested_directories:
             logger.error(f"❌ {nested_directory}")
-        raise RuntimeError(message)
+        raise cascflow.ValidationFailed(message)
     if empty_directories:
         message = "❌ EMPTY DIRECTORIES FOUND"
         logger.error(message)
         for empty_directory in empty_directories:
             logger.error(f"❌ {empty_directory}")
-        raise RuntimeError(message)
+        raise cascflow.ValidationFailed(message)
     if isinstance(source_path, Path):
         validate_no_reserved_filename_conflicts(source_path)
         validate_available_storage_for_archival_objects(source_path)
@@ -823,7 +863,7 @@ def assess_videos(filepaths: list) -> dict:
     if not ffprobe:
         message = "❌ FFPROBE_PATH IS NOT SET; IT IS NEEDED TO CHECK VIDEO FILES"
         logger.error(message)
-        raise RuntimeError(message)
+        raise cascflow.ValidationFailed(message)
     for path in videos:
         assessment = athanor.assess(path, ffprobe=ffprobe)
         if not assessment.transcode:
@@ -844,11 +884,11 @@ def check_video_assessments(assessments: dict) -> None:
         for assessment in assessments["needs_review"]:
             for problem in assessment.problems:
                 logger.error(f"❌ {assessment.path.name}: {problem}")
-        raise RuntimeError(message)
+        raise cascflow.ValidationFailed(message)
     if assessments["transcode"] and not config("FFMPEG_PATH", default=""):
         message = "❌ FFMPEG_PATH IS NOT SET; IT IS NEEDED TO TRANSCODE VIDEO FILES"
         logger.error(message)
-        raise RuntimeError(message)
+        raise cascflow.ValidationFailed(message)
 
 
 def validate_videos_for_preservation(source_path: Path) -> None:
@@ -890,7 +930,7 @@ def verified_checksum_files(videos: list, filepaths: list) -> set:
             logger.error(message)
             logger.error(f"❌ {video.name}: {calculated}")
             logger.error(f"❌ {checksum_file.name}: {saved[0] if saved else '(empty)'}")
-            raise RuntimeError(message)
+            raise cascflow.ValidationFailed(message)
         logger.debug(f"✅ MD5 FILE MATCH: {video.name}")
         checksum_files.add(checksum_file)
     return checksum_files
@@ -930,15 +970,24 @@ def transcoded_videos(filepaths: list):
             if conflicts:
                 message = f"❌ TRANSCODED FILENAME ALREADY IN SOURCE FILES: {', '.join(conflicts)}"
                 logger.error(message)
-                raise RuntimeError(message)
+                raise cascflow.ValidationFailed(message)
             logger.info(f"⏳ TRANSCODING TO FFV1: {assessment.path.name}")
-            result = athanor.transcode(
-                assessment.path,
-                work_dir,
-                ffmpeg=config("FFMPEG_PATH"),
-                ffprobe=config("FFPROBE_PATH"),
-                assessment=assessment,
-            )
+            try:
+                result = athanor.transcode(
+                    assessment.path,
+                    work_dir,
+                    ffmpeg=config("FFMPEG_PATH"),
+                    ffprobe=config("FFPROBE_PATH"),
+                    assessment=assessment,
+                )
+            except athanor.VerificationFailed as error:
+                # A check found a mismatch, such as a source that doesn't
+                # match its .md5 file, and the message says which. Athanor's
+                # other errors are tools failing to run, and keep their
+                # traceback.
+                message = f"❌ VERIFICATION FAILED: {error}"
+                logger.error(message)
+                raise cascflow.ValidationFailed(message) from error
             logger.info(
                 f"☑️  TRANSCODED TO FFV1: {result.output.name} "
                 f"({result.source_bytes / (1024**3):.2f} GiB → {result.output_bytes / (1024**3):.2f} GiB)"
@@ -977,7 +1026,7 @@ def main():
     cascflow.setup_logging(str(settings_path))
     logger = logging.getLogger("distillery")
     # handle the commands
-    if args.command == "validate":
+    if args.workflow == "preservation" and args.command == "validate":
         settings_validation_results = cascflow.validate_settings(
             DISTILLERY_SETTINGS_SPEC
         )
@@ -986,7 +1035,7 @@ def main():
         validation_results = cascflow.validate_digital_files(args.context)
         validate_digital_files_for_preservation(validation_results)
         validate_videos_for_preservation(validation_results["source_path"])
-    elif args.command == "execute":
+    elif args.workflow == "preservation" and args.command == "execute":
         initialize_ocfl_storage_root()
         batch_set_id = datetime.datetime.now().strftime("%Y-%m-%d-%H%M%S")
         for (
@@ -1030,6 +1079,18 @@ def main():
                         archival_object, digital_object_uri, preservation_filepaths
                     )
             cascflow.move_to_stage_3(stage_2_path_obj, batch_directory)
+    elif args.workflow == "backup":
+        validate_settings_for_preservation(
+            cascflow.validate_settings(backup.BACKUP_SETTINGS_SPEC)
+        )
+        if args.command == "validate":
+            backup.validate(args.context)
+        elif args.command == "execute":
+            backup.execute(args.context, args.reference)
+        elif args.command == "finalize":
+            report = Path(args.report) if args.report else None
+            if not backup.finalize(args.context, report):
+                raise SystemExit(1)
     else:
         parser.print_help()
 
@@ -1037,6 +1098,9 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except cascflow.ValidationFailed:
+        # its problems are already logged
+        raise SystemExit(1)
     except Exception as exception:
         logger.error(f"❌ UNEXPECTED ERROR: {exception}")
         raise

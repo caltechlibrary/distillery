@@ -12,7 +12,8 @@ By default `distillery.py` reads `settings.ini` from its own directory. Pass
 `--settings /path/to/settings.ini` to use a file elsewhere:
 
 ```bash
-uv run distillery.py --settings /path/to/settings.ini validate --context <VOLUME>
+uv run distillery.py --settings /path/to/settings.ini \
+  preservation validate --context <VOLUME>
 ```
 
 `settings.ini` holds credentials, so keep it out of version control
@@ -40,15 +41,28 @@ The machine that runs Distillery needs:
   `TRANSCODE.md` log are comparable only between the same or compatible
   versions.
 
-`execute` creates the OCFL storage root on first use; `validate` reports a
-storage root that exists but does not conform.
+`preservation execute` creates the OCFL storage root on first use;
+`preservation validate` reports a storage root that exists but does not
+conform.
 
 ## ArchivesSpace
 
 Each OCFL object’s `file_version` uses the `use_statement` value
 `OCFL-Object-Root`. Add it to the ArchivesSpace instance’s `file_version`
-use statement enumeration before running `execute`; the backend rejects
-records that use a value missing from the enumeration.
+use statement enumeration before running `preservation execute`; the
+backend rejects records that use a value missing from the enumeration.
+
+## Backups
+
+`distillery.py backup` needs the `RELATIVE_BACKUP_*` directories and
+`RELATIVE_BATCH_DIRECTORY` to exist on the volume named by `--context`; it
+never creates them, so an unmounted volume fails instead of filling the
+runner’s own disk. Its AWS credentials need `s3:ListBucket` on
+`BACKUP_BUCKET`, to check that a bag’s name isn’t already used there.
+
+Each backup’s digital object has one `file_version` with the `use_statement`
+value `BagIt-Tag-Manifest`. Add it to the `file_version` use statement
+enumeration, as for `OCFL-Object-Root`.
 
 ## Logging
 

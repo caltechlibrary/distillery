@@ -13,16 +13,28 @@ software. It is published for anyone to look at and adapt for other uses.
 
 ```bash
 uv run distillery.py --help
-uv run distillery.py validate --help
-uv run distillery.py execute --help
+uv run distillery.py preservation --help
+uv run distillery.py backup --help
 ```
 
-`validate` checks the settings, the OCFL storage root, and the source files
-on the mounted volume named by `--context`, and reports what `execute` would
-preserve, including which videos will be transcoded. `execute` replaces each
-uncompressed video master with a verified FFV1 copy, mints any missing ARKs,
-writes a new OCFL version for each archival object, and updates
-ArchivesSpace.
+Distillery has two workflows, `preservation` and `backup`, each with its own
+commands, such as `distillery.py preservation validate`.
+
+`preservation validate` checks the settings, the OCFL storage root, and the
+source files on the mounted volume named by `--context`, and reports what
+`preservation execute` would preserve, including which videos will be
+transcoded. `preservation execute` replaces each uncompressed video master
+with a verified FFV1 copy, mints any missing ARKs, writes a new OCFL version
+for each archival object, and updates ArchivesSpace.
+
+`backup` keeps a copy of each delivery on an intake volume exactly as it
+arrived. Each delivery is a directory named for its accession and a slug,
+such as `2023-00018__SmithAB`. `backup validate` checks the deliveries,
+`backup execute` makes each one a [BagIt](https://www.rfc-editor.org/rfc/rfc8493)
+bag and moves it where it is uploaded to S3, and `backup finalize`, once
+Assayer has confirmed the upload, records the bag in ArchivesSpace as a
+digital object linked to its accession and moves it to the top of the
+volume.
 
 The design decisions behind the preservation storage are recorded in
 [docs/decisions/](docs/decisions/).

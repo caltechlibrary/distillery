@@ -65,6 +65,7 @@ uv add --group dev <package-name>
 
 - `arkminter`: ARK minting
 - `athanor`: transcoding uncompressed video to verified FFV1
+- `bagit`: BagIt bags for backups of deliveries as received
 - `cascflow`: the ArchivesSpace workflow library shared with Alchemist,
   including the OCFL writer
 - `python-decouple`: configuration
@@ -138,10 +139,12 @@ changes.
 
 ```bash
 # Validate (requires settings.ini)
-uv run distillery.py validate --context <VOLUME>
+uv run distillery.py preservation validate --context <VOLUME>
+uv run distillery.py backup validate --context <VOLUME>
 
 # Execute (requires settings.ini)
-uv run distillery.py execute --context <VOLUME>
+uv run distillery.py preservation execute --context <VOLUME>
+uv run distillery.py backup execute --context <VOLUME>
 ```
 
 See [CONFIGURATION.md](CONFIGURATION.md) for the settings file.

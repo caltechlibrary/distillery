@@ -730,7 +730,7 @@ def test_process_archival_object_preservation_files_writes_version_and_updates_a
 def test_validate_digital_files_for_preservation_raises_when_no_files_found():
     validation_results = make_validation_results(file_count=0)
 
-    with pytest.raises(FileNotFoundError, match="NO FILES FOUND"):
+    with pytest.raises(cascflow.ValidationFailed, match="NO FILES FOUND"):
         distillery.validate_digital_files_for_preservation(validation_results)
 
 
@@ -1249,10 +1249,29 @@ def test_transcoded_videos_stops_on_a_failed_transcode(tmp_path, monkeypatch):
 
     monkeypatch.setattr(athanor, "transcode", failing_transcode)
 
-    with pytest.raises(athanor.VerificationFailed):
+    with pytest.raises(cascflow.ValidationFailed, match="frame count mismatch") as raised:
         with distillery.transcoded_videos(sorted(paths.values())):
             pytest.fail("the batch should stop before preserving anything")
 
+    assert isinstance(raised.value.__cause__, athanor.VerificationFailed)
+    assert list(distillery.ocfl_staging_root().iterdir()) == []
+
+
+def test_transcoded_videos_lets_a_tool_failure_through(tmp_path, monkeypatch):
+    monkeypatch.setattr(distillery, "config", make_video_config(tmp_path))
+    monkeypatch.setattr(athanor, "assess", fake_assess)
+    paths = make_item(tmp_path)
+
+    def failing_transcode(path, output_dir, **kwargs):
+        raise athanor.AthanorError("ffmpeg failed to transcode reel.mov")
+
+    monkeypatch.setattr(athanor, "transcode", failing_transcode)
+
+    with pytest.raises(athanor.AthanorError) as raised:
+        with distillery.transcoded_videos(sorted(paths.values())):
+            pytest.fail("the batch should stop before preserving anything")
+
+    assert not isinstance(raised.value, cascflow.ValidationFailed)
     assert list(distillery.ocfl_staging_root().iterdir()) == []
 
 

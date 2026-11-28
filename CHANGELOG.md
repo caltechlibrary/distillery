@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** commands are grouped by workflow, so `validate` and `execute` are now `preservation validate` and `preservation execute`, alongside `backup validate`, `backup execute`, and `backup finalize`. The old commands are gone, so anything that runs Distillery has to switch to the new ones when it moves to this release
+- a failed check of the files, deliveries, or settings exits 1 with its own messages, without “UNEXPECTED ERROR” and a traceback after them, so the issue comment shows only what needs fixing; other errors still show their traceback
+- requires cascflow v5.2.0, for `find_accession()`, the digital object functions for accessions, and `ValidationFailed`, and adds bagit 1.9.0
+
+### Added
+
+- `backup validate`, `backup execute`, and `backup finalize`, which keep a copy of each delivery on an intake volume exactly as it arrived: a [BagIt](https://www.rfc-editor.org/rfc/rfc8493) bag, uploaded to `BACKUP_BUCKET` outside Distillery and, once Assayer confirms it, recorded in ArchivesSpace as an unpublished digital object linked to its accession, with one `BagIt-Tag-Manifest` file version; files an operating system or the NAS leaves beside the deliveries, such as Finder’s `.DS_Store`, are left in place, while the same files inside a delivery are kept in its bag; new settings `RELATIVE_BACKUP_SOURCE_DIRECTORY`, `RELATIVE_BACKUP_SYNC_DIRECTORY`, `RELATIVE_BACKUP_RECEIPT_DIRECTORY`, and `BACKUP_BUCKET`
+
 ## [2.7.4] - 2026-11-18
 
 ### Fixed
