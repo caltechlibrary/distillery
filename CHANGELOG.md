@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.0.0] - 2026-11-30
+
 ### Changed
 
 - **Breaking:** commands are grouped by workflow, so `validate` and `execute` are now `preservation validate` and `preservation execute`, alongside `backup validate`, `backup execute`, and `backup finalize`. The old commands are gone, so anything that runs Distillery has to switch to the new ones when it moves to this release
@@ -198,7 +200,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - pin workflow dependencies
 - upgrade dependencies
 
-[Unreleased]: https://github.com/caltechlibrary/distillery/compare/v2.7.3...HEAD
+[Unreleased]: https://github.com/caltechlibrary/distillery/compare/v3.0.0...HEAD
+[3.0.0]: https://github.com/caltechlibrary/distillery/compare/v2.7.4...v3.0.0
+[2.7.4]: https://github.com/caltechlibrary/distillery/compare/v2.7.3...v2.7.4
 [2.7.3]: https://github.com/caltechlibrary/distillery/compare/v2.7.2...v2.7.3
 [2.7.2]: https://github.com/caltechlibrary/distillery/compare/v2.7.1...v2.7.2
 [2.7.1]: https://github.com/caltechlibrary/distillery/compare/v2.7.0...v2.7.1
