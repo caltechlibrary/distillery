@@ -28,8 +28,8 @@ with a verified FFV1 copy, mints any missing ARKs, writes a new OCFL version
 for each archival object, and updates ArchivesSpace.
 
 `backup` keeps a copy of each delivery on an intake volume exactly as it
-arrived. Each delivery is a directory named for its accession and a slug,
-such as `2023-00018__SmithAB`. `backup validate` checks the deliveries,
+arrived. Each delivery is a directory named for a slug and its accession,
+such as `SmithAB__2023-00018`. `backup validate` checks the deliveries,
 `backup execute` makes each one a [BagIt](https://www.rfc-editor.org/rfc/rfc8493)
 bag and moves it where it is uploaded to S3, and `backup finalize`, once
 Assayer has confirmed the upload, records the bag in ArchivesSpace as a

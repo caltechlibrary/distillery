@@ -2,8 +2,8 @@
 # INTAKE BACKUP WORKFLOW
 """Back up each delivery on an intake volume exactly as received.
 
-Each delivery is a directory named `<accession identifier>__<slug>`, such
-as `2023-00018-FIC__SmithAB`, in RELATIVE_BACKUP_SOURCE_DIRECTORY. Every
+Each delivery is a directory named `<slug>__<accession identifier>`, such
+as `SmithAB__2023-00018-FIC`, in RELATIVE_BACKUP_SOURCE_DIRECTORY. Every
 directory this workflow uses is on the same volume, so each move is a
 rename and nothing watching a directory ever sees a partial copy.
 
@@ -54,13 +54,21 @@ BACKUP_SETTINGS_SPEC = [
     {"key": "BACKUP_BUCKET", "kind": "string"},
 ]
 
-# The identifier is a four-digit year and a five-digit sequence number,
-# with FIC (found in collection) as an optional third part. The slug
-# follows the last underscore; neither part can contain one, so a single
-# underscore parses the same as the conventional two.
+# The slug is letters, digits, hyphens, and underscores, starting and
+# ending with a letter or digit. The accession identifier follows the last
+# underscore: a four-digit year and a five-digit sequence number, with FIC
+# (found in collection) as an optional third part. It can’t contain an
+# underscore, so a single underscore before it parses the same as the
+# conventional two.
 BAG_NAME_PATTERN = re.compile(
+    r"^(?P<slug>[A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9])?)_+"
+    r"(?P<identifier>\d{4}-\d{5}(?:-FIC)?)$"
+)
+# A name with the identifier first, such as 2023-00018__SmithAB, gets a hint
+# showing the order the pattern expects.
+IDENTIFIER_FIRST_PATTERN = re.compile(
     r"^(?P<identifier>\d{4}-\d{5}(?:-FIC)?)_+"
-    r"(?P<slug>[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)$"
+    r"(?P<slug>[A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9])?)$"
 )
 
 DIGITAL_OBJECT_TITLE_PREFIX = "ArchivesIntake Backup: "
@@ -118,19 +126,19 @@ LISTING_LIMIT = 20
 
 @dataclass(frozen=True)
 class BagName:
-    identifier: str
     slug: str
+    identifier: str
 
     @property
     def name(self) -> str:
-        return f"{self.identifier}__{self.slug}"
+        return f"{self.slug}__{self.identifier}"
 
 
 def parse_bag_name(directory_name: str) -> BagName | None:
     match = BAG_NAME_PATTERN.match(directory_name)
     if match is None:
         return None
-    return BagName(match["identifier"], match["slug"])
+    return BagName(match["slug"], match["identifier"])
 
 
 def alternate_identifier(identifier: str) -> str:
@@ -388,10 +396,18 @@ def validate(context: str) -> list[Delivery]:
             continue
         bag_name = parse_bag_name(entry.name)
         if bag_name is None:
-            problems.append(
-                f"{entry.name}: name must be an accession identifier, two underscores,"
-                " and a slug of letters, digits, and hyphens, such as 2023-00018__SmithAB"
+            problem = (
+                f"{entry.name}: name must be a slug of letters, digits, hyphens, and"
+                " underscores, two underscores, and an accession identifier, such as"
+                " SmithAB__2023-00018"
             )
+            identifier_first = IDENTIFIER_FIRST_PATTERN.match(entry.name)
+            if identifier_first is not None:
+                problem += (
+                    f" (the identifier goes last:"
+                    f" {identifier_first['slug']}__{identifier_first['identifier']})"
+                )
+            problems.append(problem)
             continue
         key = bag_name.name.lower()
         if key in seen:

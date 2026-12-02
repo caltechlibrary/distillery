@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** a backup delivery is named `<slug>__<accession identifier>`, such as `SmithAB__2023-00018`, and the slug can contain underscores; the identifier is read after the last underscore, so one underscore before it parses the same as two. A name with the identifier first fails validation with a hint showing the expected order
+
 ## [3.0.0] - 2026-11-30
 
 ### Changed

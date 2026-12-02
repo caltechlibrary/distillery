@@ -132,37 +132,48 @@ def write_receipt(root: Path, bag_name: str) -> dict:
 
 
 @pytest.mark.parametrize(
-    ("directory_name", "identifier", "slug"),
+    ("directory_name", "slug", "identifier"),
     [
-        ("2023-00018__SmithAB", "2023-00018", "SmithAB"),
-        ("2023-00018_SmithAB", "2023-00018", "SmithAB"),
-        ("2023-00018___SmithAB", "2023-00018", "SmithAB"),
+        ("SmithAB__2023-00018", "SmithAB", "2023-00018"),
+        ("SmithAB_2023-00018", "SmithAB", "2023-00018"),
+        ("SmithAB___2023-00018", "SmithAB", "2023-00018"),
         (
-            "2023-00019-FIC__HaleTelescopePhotos",
-            "2023-00019-FIC",
+            "HaleTelescopePhotos__2023-00019-FIC",
             "HaleTelescopePhotos",
+            "2023-00019-FIC",
         ),
-        ("2023-00019-FIC__fic-drafts", "2023-00019-FIC", "fic-drafts"),
-        ("2023-00019__FIC", "2023-00019", "FIC"),
+        ("fic-drafts__2023-00019-FIC", "fic-drafts", "2023-00019-FIC"),
+        ("FIC__2023-00019", "FIC", "2023-00019"),
+        ("Smith_AB__2023-00018", "Smith_AB", "2023-00018"),
+        ("Smith_AB_2023-00018", "Smith_AB", "2023-00018"),
+        (
+            "Hale__Telescope_Photos__2023-00019-FIC",
+            "Hale__Telescope_Photos",
+            "2023-00019-FIC",
+        ),
+        ("2022-00007__2023-00018", "2022-00007", "2023-00018"),
     ],
 )
-def test_parse_bag_name_splits_identifier_and_slug(directory_name, identifier, slug):
+def test_parse_bag_name_splits_slug_and_identifier(directory_name, slug, identifier):
     bag_name = backup.parse_bag_name(directory_name)
 
-    assert bag_name == backup.BagName(identifier, slug)
-    assert bag_name.name == f"{identifier}__{slug}"
+    assert bag_name == backup.BagName(slug, identifier)
+    assert bag_name.name == f"{slug}__{identifier}"
 
 
 @pytest.mark.parametrize(
     "directory_name",
     [
         "2023-00018",
-        "2023-0018__SmithAB",
-        "2023-00018-XYZ__SmithAB",
-        "2023-00018__Smith_AB",
-        "2023-00018__Smith AB",
-        "2023-00018__-SmithAB",
-        "SmithAB__2023-00018",
+        "__2023-00018",
+        "SmithAB__2023-0018",
+        "SmithAB__2023-00018-XYZ",
+        "SmithAB-2023-00018",
+        "Smith AB__2023-00018",
+        "-SmithAB__2023-00018",
+        "_SmithAB__2023-00018",
+        "SmithAB-__2023-00018",
+        "2023-00018__SmithAB",
     ],
 )
 def test_parse_bag_name_rejects_other_names(directory_name):
@@ -175,10 +186,10 @@ def test_alternate_identifier_adds_or_removes_fic():
 
 
 def test_inspect_delivery_lists_system_files_and_nas_artifacts(volume):
-    delivery = make_delivery(volume["root"], "2023-00018__SmithAB")
+    delivery = make_delivery(volume["root"], "SmithAB__2023-00018")
     delivery.joinpath("._notes.txt").write_bytes(b"resource fork")
 
-    contents = backup.inspect_delivery(delivery, "2023-00018__SmithAB")
+    contents = backup.inspect_delivery(delivery, "SmithAB__2023-00018")
 
     assert contents.problems == []
     assert contents.file_count == 4
@@ -187,39 +198,39 @@ def test_inspect_delivery_lists_system_files_and_nas_artifacts(volume):
 
 
 def test_inspect_delivery_stops_on_symlinks_and_unlistable_names(volume):
-    delivery = make_delivery(volume["root"], "2023-00018__SmithAB")
+    delivery = make_delivery(volume["root"], "SmithAB__2023-00018")
     delivery.joinpath("link.txt").symlink_to(delivery / "notes.txt")
     delivery.joinpath("bell\x07.txt").write_text("ding")
 
-    contents = backup.inspect_delivery(delivery, "2023-00018__SmithAB")
+    contents = backup.inspect_delivery(delivery, "SmithAB__2023-00018")
 
     assert "link.txt: symbolic link" in contents.problems
     assert any("control character" in problem for problem in contents.problems)
 
 
 def test_inspect_delivery_stops_on_a_delivery_without_files(volume):
-    delivery = volume["root"] / SOURCE / "2023-00018__SmithAB"
+    delivery = volume["root"] / SOURCE / "SmithAB__2023-00018"
     delivery.joinpath("empty").mkdir(parents=True)
 
-    contents = backup.inspect_delivery(delivery, "2023-00018__SmithAB")
+    contents = backup.inspect_delivery(delivery, "SmithAB__2023-00018")
 
     assert contents.problems == ["no files"]
 
 
 def test_validate_accepts_a_delivery_and_reports_it(volume, caplog):
-    make_delivery(volume["root"], "2023-00018__SmithAB")
+    make_delivery(volume["root"], "SmithAB__2023-00018")
 
     with caplog.at_level("INFO", logger="distillery.backup"):
         deliveries = backup.validate("Intake")
 
     assert [delivery.bag_name.name for delivery in deliveries] == [
-        "2023-00018__SmithAB"
+        "SmithAB__2023-00018"
     ]
-    assert caplog.messages[0] == "2023-00018__SmithAB"
+    assert caplog.messages[0] == "SmithAB__2023-00018"
 
 
 def test_validate_suggests_the_identifier_with_fic(volume, caplog):
-    make_delivery(volume["root"], "2023-00019__HalePhotos")
+    make_delivery(volume["root"], "HalePhotos__2023-00019")
 
     with pytest.raises(RuntimeError, match="VALIDATION FAILED"):
         backup.validate("Intake")
@@ -227,9 +238,21 @@ def test_validate_suggests_the_identifier_with_fic(volume, caplog):
     assert any("did you mean 2023-00019-FIC?" in message for message in caplog.messages)
 
 
+def test_validate_shows_the_order_for_a_name_with_the_identifier_first(volume, caplog):
+    make_delivery(volume["root"], "2023-00018__Smith_AB")
+
+    with pytest.raises(RuntimeError, match="VALIDATION FAILED"):
+        backup.validate("Intake")
+
+    assert any(
+        "(the identifier goes last: Smith_AB__2023-00018)" in message
+        for message in caplog.messages
+    )
+
+
 def test_validate_rejects_a_name_already_used_ignoring_case(volume, caplog):
-    make_delivery(volume["root"], "2023-00018__SmithAB")
-    volume["root"].joinpath("2023-00018__smithab").mkdir()
+    make_delivery(volume["root"], "SmithAB__2023-00018")
+    volume["root"].joinpath("smithab__2023-00018").mkdir()
 
     with pytest.raises(RuntimeError, match="VALIDATION FAILED"):
         backup.validate("Intake")
@@ -240,8 +263,8 @@ def test_validate_rejects_a_name_already_used_ignoring_case(volume, caplog):
 
 
 def test_validate_rejects_a_name_already_in_the_bucket(volume, caplog):
-    make_delivery(volume["root"], "2023-00018_SmithAB")
-    volume["bucket"].add("2023-00018__smithab")
+    make_delivery(volume["root"], "SmithAB_2023-00018")
+    volume["bucket"].add("smithab__2023-00018")
 
     with pytest.raises(RuntimeError, match="VALIDATION FAILED"):
         backup.validate("Intake")
@@ -268,20 +291,20 @@ def leave_system_entries(source: Path) -> list[str]:
     browses, and return their names."""
     source.joinpath(".DS_Store").write_bytes(b"\x00\x00\x00\x01Bud1")
     source.joinpath("Thumbs.db").write_bytes(b"thumbs")
-    source.joinpath("._2023-00018__SmithAB").write_bytes(b"\x00\x05\x16\x07")
+    source.joinpath("._SmithAB__2023-00018").write_bytes(b"\x00\x05\x16\x07")
     source.joinpath(".TemporaryItems").mkdir()
     source.joinpath("@eaDir").mkdir()
     return sorted(entry.name for entry in source.iterdir())
 
 
 def test_validate_ignores_what_an_os_leaves_beside_the_deliveries(volume, caplog):
-    make_delivery(volume["root"], "2023-00018__SmithAB")
+    make_delivery(volume["root"], "SmithAB__2023-00018")
     leave_system_entries(volume["root"] / SOURCE)
 
     deliveries = backup.validate("Intake")
 
     assert [delivery.bag_name.name for delivery in deliveries] == [
-        "2023-00018__SmithAB"
+        "SmithAB__2023-00018"
     ]
     assert not any(message.startswith("❌") for message in caplog.messages)
 
@@ -297,24 +320,24 @@ def test_validate_finds_no_deliveries_among_only_os_files(volume, caplog):
 
 def test_execute_leaves_os_files_in_the_source_directory(volume):
     root = volume["root"]
-    make_delivery(root, "2023-00018__SmithAB")
+    make_delivery(root, "SmithAB__2023-00018")
     left = leave_system_entries(root / SOURCE)
 
     backup.execute("Intake", "42")
 
-    assert root.joinpath(SYNC, "2023-00018__SmithAB").is_dir()
+    assert root.joinpath(SYNC, "SmithAB__2023-00018").is_dir()
     assert sorted(entry.name for entry in (root / SOURCE).iterdir()) == [
-        name for name in left if name != "2023-00018__SmithAB"
+        name for name in left if name != "SmithAB__2023-00018"
     ]
 
 
 def test_execute_bags_the_delivery_as_received_and_moves_it_to_sync(volume):
     root = volume["root"]
-    make_delivery(root, "2023-00018_SmithAB")
+    make_delivery(root, "SmithAB_2023-00018")
 
     backup.execute("Intake", reference="42")
 
-    bag_directory = root / SYNC / "2023-00018__SmithAB"
+    bag_directory = root / SYNC / "SmithAB__2023-00018"
     bag = bagit.Bag(str(bag_directory))
     bag.validate()
     assert bag.info["External-Identifier"] == "2023-00018"
@@ -346,41 +369,41 @@ def test_execute_bags_the_delivery_as_received_and_moves_it_to_sync(volume):
     assert batch_directory.name.endswith("--backup")
     assert json.loads(batch_directory.joinpath("batch.json").read_text()) == {
         "reference": "42",
-        "bags": ["2023-00018__SmithAB"],
+        "bags": ["SmithAB__2023-00018"],
     }
     assert batch_directory.joinpath(
-        "SET_ASIDE", "2023-00018__SmithAB", "letters", "@eaDir", "thumb.jpg"
+        "SET_ASIDE", "SmithAB__2023-00018", "letters", "@eaDir", "thumb.jpg"
     ).is_file()
     assert list((root / SOURCE).iterdir()) == []
 
 
 def test_finalize_records_the_bag_and_moves_it_to_the_top_level(volume, tmp_path):
     root = volume["root"]
-    make_delivery(root, "2023-00018__SmithAB")
+    make_delivery(root, "SmithAB__2023-00018")
     backup.execute("Intake", reference="42")
-    receipt = write_receipt(root, "2023-00018__SmithAB")
+    receipt = write_receipt(root, "SmithAB__2023-00018")
     report = tmp_path / "report.json"
 
     assert backup.finalize("Intake", report) is True
 
-    assert root.joinpath("2023-00018__SmithAB", "data", "notes.txt").is_file()
-    assert not root.joinpath(SYNC, "2023-00018__SmithAB").exists()
+    assert root.joinpath("SmithAB__2023-00018", "data", "notes.txt").is_file()
+    assert not root.joinpath(SYNC, "SmithAB__2023-00018").exists()
     (batch_directory,) = (root / "_batches").glob("*--backup")
     assert batch_directory.joinpath(
-        "STAGE_3_COMPLETE", "2023-00018__SmithAB.json"
+        "STAGE_3_COMPLETE", "SmithAB__2023-00018.json"
     ).is_file()
     assert list((root / RECEIPTS).iterdir()) == []
 
     ((uri, digital_object),) = volume["archivesspace"]["digital_objects"].items()
     assert digital_object == {
         "jsonmodel_type": "digital_object",
-        "digital_object_id": "2023-00018__SmithAB",
-        "title": "ArchivesIntake Backup: 2023-00018__SmithAB",
+        "digital_object_id": "SmithAB__2023-00018",
+        "title": "ArchivesIntake Backup: SmithAB__2023-00018",
         "publish": False,
         "file_versions": [
             {
                 "jsonmodel_type": "file_version",
-                "file_uri": "s3://backup-bucket/2023-00018__SmithAB/tagmanifest-sha256.txt",
+                "file_uri": "s3://backup-bucket/SmithAB__2023-00018/tagmanifest-sha256.txt",
                 "use_statement": "BagIt-Tag-Manifest",
                 "checksum": receipt["digest"],
                 "checksum_method": "sha-256",
@@ -391,7 +414,7 @@ def test_finalize_records_the_bag_and_moves_it_to_the_top_level(volume, tmp_path
     assert volume["archivesspace"]["links"] == [("/repositories/2/accessions/18", uri)]
     assert json.loads(report.read_text()) == [
         {
-            "bag": "2023-00018__SmithAB",
+            "bag": "SmithAB__2023-00018",
             "batch": batch_directory.name,
             "reference": "42",
             "accession": "2023-00018",
@@ -403,30 +426,30 @@ def test_finalize_records_the_bag_and_moves_it_to_the_top_level(volume, tmp_path
 
 def test_finalize_reports_a_batch_incomplete_until_every_bag_is_done(volume, tmp_path):
     root = volume["root"]
-    make_delivery(root, "2023-00018__SmithAB")
-    make_delivery(root, "2023-00019-FIC__HalePhotos")
+    make_delivery(root, "SmithAB__2023-00018")
+    make_delivery(root, "HalePhotos__2023-00019-FIC")
     backup.execute("Intake", reference="42")
-    write_receipt(root, "2023-00018__SmithAB")
+    write_receipt(root, "SmithAB__2023-00018")
     report = tmp_path / "report.json"
 
     assert backup.finalize("Intake", report) is True
     assert json.loads(report.read_text())[0]["batch_complete"] is False
 
-    write_receipt(root, "2023-00019-FIC__HalePhotos")
+    write_receipt(root, "HalePhotos__2023-00019-FIC")
     assert backup.finalize("Intake", report) is True
     assert json.loads(report.read_text())[0]["batch_complete"] is True
 
 
 def test_finalize_resumes_after_an_interrupted_run(volume, tmp_path):
     root = volume["root"]
-    make_delivery(root, "2023-00018__SmithAB")
+    make_delivery(root, "SmithAB__2023-00018")
     backup.execute("Intake", reference="42")
-    receipt = write_receipt(root, "2023-00018__SmithAB")
+    receipt = write_receipt(root, "SmithAB__2023-00018")
     # an earlier run created the record and moved the bag, then stopped
     volume["archivesspace"]["digital_objects"]["/repositories/2/digital_objects/1"] = (
-        backup.backup_digital_object("2023-00018__SmithAB", receipt)
+        backup.backup_digital_object("SmithAB__2023-00018", receipt)
     )
-    root.joinpath(SYNC, "2023-00018__SmithAB").rename(root / "2023-00018__SmithAB")
+    root.joinpath(SYNC, "SmithAB__2023-00018").rename(root / "SmithAB__2023-00018")
 
     assert backup.finalize("Intake", tmp_path / "report.json") is True
     assert len(volume["archivesspace"]["digital_objects"]) == 1
@@ -435,10 +458,10 @@ def test_finalize_resumes_after_an_interrupted_run(volume, tmp_path):
 
 def test_finalize_leaves_a_bag_whose_tag_manifest_changed(volume, tmp_path):
     root = volume["root"]
-    make_delivery(root, "2023-00018__SmithAB")
+    make_delivery(root, "SmithAB__2023-00018")
     backup.execute("Intake", reference="42")
-    write_receipt(root, "2023-00018__SmithAB")
-    root.joinpath(SYNC, "2023-00018__SmithAB", "tagmanifest-sha256.txt").write_text(
+    write_receipt(root, "SmithAB__2023-00018")
+    root.joinpath(SYNC, "SmithAB__2023-00018", "tagmanifest-sha256.txt").write_text(
         "changed\n"
     )
     report = tmp_path / "report.json"
@@ -449,7 +472,7 @@ def test_finalize_leaves_a_bag_whose_tag_manifest_changed(volume, tmp_path):
     assert "NO LONGER MATCHES" in result["error"]
     assert result["reference"] == "42"
     assert result["batch_complete"] is False
-    assert root.joinpath(SYNC, "2023-00018__SmithAB").is_dir()
+    assert root.joinpath(SYNC, "SmithAB__2023-00018").is_dir()
     assert volume["archivesspace"]["digital_objects"] == {}
 
 
@@ -472,26 +495,26 @@ def test_find_batch_takes_the_newest_unfinished_batch(volume):
     make_batch(
         root,
         "2026-01-05-090000",
-        ["2023-00018__SmithAB"],
-        complete=["2023-00018__SmithAB"],
+        ["SmithAB__2023-00018"],
+        complete=["SmithAB__2023-00018"],
     )
-    make_batch(root, "2026-03-02-100000", ["2023-00018__SmithAB"])
-    current = make_batch(root, "2026-03-02-110000", ["2023-00018__SmithAB"])
-    make_batch(root, "2026-03-02-120000", ["2023-00019-FIC__HalePhotos"])
+    make_batch(root, "2026-03-02-100000", ["SmithAB__2023-00018"])
+    current = make_batch(root, "2026-03-02-110000", ["SmithAB__2023-00018"])
+    make_batch(root, "2026-03-02-120000", ["HalePhotos__2023-00019-FIC"])
 
-    assert backup.find_batch("Intake", "2023-00018__SmithAB") == current
+    assert backup.find_batch("Intake", "SmithAB__2023-00018") == current
 
 
 def test_find_batch_refuses_a_bag_every_batch_has_finished(volume):
     make_batch(
         volume["root"],
         "2026-01-05-090000",
-        ["2023-00018__SmithAB"],
-        complete=["2023-00018__SmithAB"],
+        ["SmithAB__2023-00018"],
+        complete=["SmithAB__2023-00018"],
     )
 
     with pytest.raises(RuntimeError, match="NO UNFINISHED BATCH"):
-        backup.find_batch("Intake", "2023-00018__SmithAB")
+        backup.find_batch("Intake", "SmithAB__2023-00018")
 
 
 def test_finalize_ignores_an_earlier_finished_backup_of_the_same_name(volume, tmp_path):
@@ -499,12 +522,12 @@ def test_finalize_ignores_an_earlier_finished_backup_of_the_same_name(volume, tm
     earlier = make_batch(
         root,
         "2020-01-01-000000",
-        ["2023-00018__SmithAB"],
-        complete=["2023-00018__SmithAB"],
+        ["SmithAB__2023-00018"],
+        complete=["SmithAB__2023-00018"],
     )
-    make_delivery(root, "2023-00018__SmithAB")
+    make_delivery(root, "SmithAB__2023-00018")
     backup.execute("Intake", reference="42")
-    write_receipt(root, "2023-00018__SmithAB")
+    write_receipt(root, "SmithAB__2023-00018")
 
     assert backup.finalize("Intake", tmp_path / "report.json") is True
 
@@ -521,11 +544,11 @@ def test_check_directories_requires_every_directory(volume):
 
 
 def test_inspect_delivery_keeps_a_mac_icon_file_but_stops_on_ambiguous_paths(volume):
-    delivery = make_delivery(volume["root"], "2023-00018__SmithAB")
+    delivery = make_delivery(volume["root"], "SmithAB__2023-00018")
     delivery.joinpath("Icon\r").write_bytes(b"")
     delivery.joinpath("budget%0D.txt").write_text("x")
 
-    contents = backup.inspect_delivery(delivery, "2023-00018__SmithAB")
+    contents = backup.inspect_delivery(delivery, "SmithAB__2023-00018")
 
     assert "Icon\r" in contents.system_files
     assert [problem for problem in contents.problems] == [
@@ -535,11 +558,11 @@ def test_inspect_delivery_keeps_a_mac_icon_file_but_stops_on_ambiguous_paths(vol
 
 def test_execute_bags_a_mac_icon_file_that_bagit_can_read_back(volume):
     root = volume["root"]
-    delivery = make_delivery(root, "2023-00018__SmithAB")
+    delivery = make_delivery(root, "SmithAB__2023-00018")
     delivery.joinpath("letters", "Icon\r").write_bytes(b"")
 
     backup.execute("Intake")
 
-    bag = bagit.Bag(str(root / SYNC / "2023-00018__SmithAB"))
+    bag = bagit.Bag(str(root / SYNC / "SmithAB__2023-00018"))
     bag.validate()
     assert "data/letters/Icon\r" in bag.payload_entries()
