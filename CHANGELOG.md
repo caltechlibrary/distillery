@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.0.0] - 2026-12-02
+
 ### Changed
 
 - **Breaking:** a backup delivery is named `<slug>__<accession identifier>`, such as `SmithAB__2023-00018`, and the slug can contain underscores; the identifier is read after the last underscore, so one underscore before it parses the same as two. A name with the identifier first fails validation with a hint showing the expected order
@@ -204,7 +206,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - pin workflow dependencies
 - upgrade dependencies
 
-[Unreleased]: https://github.com/caltechlibrary/distillery/compare/v3.0.0...HEAD
+[Unreleased]: https://github.com/caltechlibrary/distillery/compare/v4.0.0...HEAD
+[4.0.0]: https://github.com/caltechlibrary/distillery/compare/v3.0.0...v4.0.0
 [3.0.0]: https://github.com/caltechlibrary/distillery/compare/v2.7.4...v3.0.0
 [2.7.4]: https://github.com/caltechlibrary/distillery/compare/v2.7.3...v2.7.4
 [2.7.3]: https://github.com/caltechlibrary/distillery/compare/v2.7.2...v2.7.3
