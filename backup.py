@@ -80,12 +80,15 @@ ACCESSION_URI_TAG = "ArchivesSpace-Accession-URI"
 BATCH_FILE = "batch.json"
 BATCH_SUFFIX = "--backup"
 
-# Created by the NAS itself, never part of a delivery. Execution moves
-# them into the batch directory instead of the bag.
+# Created by the NAS itself, never part of a delivery.
 NAS_ARTIFACT_NAMES = {"@eaDir", "#recycle", "#snapshot"}
 
-# Created by an operating system rather than a person. They are kept,
-# since they arrived with the delivery, but validation lists them.
+# Created by an operating system rather than a person. Synology Cloud Sync
+# doesn’t upload `.DS_Store`, so a bag holding one never matches its S3 copy,
+# and disk images of the original drives keep these files where they matter.
+# Execution sets them aside in the batch directory with the NAS artifacts,
+# and validation lists them. AppleDouble `._` files are bagged, since they
+# can hold a resource fork with real content.
 SYSTEM_FILE_NAMES = {
     ".DS_Store",
     ".localized",
@@ -114,6 +117,18 @@ def left_beside_deliveries(entry: Path) -> bool:
     if entry.is_dir() and not entry.is_symlink():
         return name in SYSTEM_DIRECTORY_NAMES
     return name in SYSTEM_FILE_NAMES or name.startswith("._")
+
+
+def set_aside_from_delivery(path: Path) -> bool:
+    """Whether execution moves an entry inside a delivery to the batch
+    directory instead of the bag: a NAS artifact, or a file or directory an
+    operating system created."""
+    name = path.name
+    if name in NAS_ARTIFACT_NAMES:
+        return True
+    if path.is_dir() and not path.is_symlink():
+        return name in SYSTEM_DIRECTORY_NAMES
+    return name in SYSTEM_FILE_NAMES
 
 
 # S3 lists keys in XML, and XML 1.0 can’t carry these characters.
@@ -230,8 +245,8 @@ def check_directories(context: str) -> None:
 class DeliveryContents:
     file_count: int = 0
     byte_count: int = 0
-    system_files: list = field(default_factory=list)
-    nas_artifacts: list = field(default_factory=list)
+    apple_double_files: list = field(default_factory=list)
+    set_aside: list = field(default_factory=list)
     problems: list = field(default_factory=list)
 
 
@@ -272,8 +287,8 @@ def inspect_delivery(directory: Path, bag_name: str) -> DeliveryContents:
         for name in sorted(dirnames):
             path = current.joinpath(name)
             relative = path.relative_to(directory).as_posix()
-            if name in NAS_ARTIFACT_NAMES:
-                contents.nas_artifacts.append(relative)
+            if set_aside_from_delivery(path):
+                contents.set_aside.append(f"{relative}/")
                 dirnames.remove(name)
                 continue
             if path.is_symlink():
@@ -282,13 +297,11 @@ def inspect_delivery(directory: Path, bag_name: str) -> DeliveryContents:
                 continue
             if problem := name_problem(name):
                 contents.problems.append(f"{relative!r}: {problem}")
-            if name in SYSTEM_DIRECTORY_NAMES:
-                contents.system_files.append(f"{relative}/")
         for name in sorted(filenames):
             path = current.joinpath(name)
             relative = path.relative_to(directory).as_posix()
-            if name in NAS_ARTIFACT_NAMES:
-                contents.nas_artifacts.append(relative)
+            if set_aside_from_delivery(path):
+                contents.set_aside.append(relative)
                 continue
             if path.is_symlink():
                 contents.problems.append(f"{relative}: symbolic link")
@@ -298,8 +311,8 @@ def inspect_delivery(directory: Path, bag_name: str) -> DeliveryContents:
                 continue
             if problem := name_problem(name) or bag_path_problem(bag_name, relative):
                 contents.problems.append(f"{relative!r}: {problem}")
-            if name in SYSTEM_FILE_NAMES or name.startswith("._"):
-                contents.system_files.append(relative)
+            if name.startswith("._"):
+                contents.apple_double_files.append(relative)
             contents.file_count += 1
             contents.byte_count += path.stat().st_size
     if contents.file_count == 0:
@@ -465,13 +478,15 @@ def report_deliveries(deliveries: list[Delivery]) -> None:
         logger.info(
             f"📄   {contents.file_count} file(s), {contents.byte_count / (1024**3):.2f} GiB"
         )
-        if contents.system_files:
-            logger.info("🖥️   operating system files, kept in the backup:")
-            for line in listing(contents.system_files):
+        if contents.apple_double_files:
+            logger.info("🖥️   AppleDouble files, kept in the backup:")
+            for line in listing(contents.apple_double_files):
                 logger.info(f"🖥️     {line}")
-        if contents.nas_artifacts:
-            logger.info("🗄️   NAS files, set aside in the batch directory:")
-            for line in listing(contents.nas_artifacts):
+        if contents.set_aside:
+            logger.info(
+                "🗄️   NAS and operating system files, set aside in the batch directory:"
+            )
+            for line in listing(contents.set_aside):
                 logger.info(f"🗄️     {line}")
     logger.info(f"🗂 DELIVERY COUNT: {len(deliveries)}")
 
@@ -508,16 +523,18 @@ def encode_tsv_path(path: str) -> str:
 
 
 def collect_file_info(directory: Path) -> list[FileInfo]:
-    """Return the delivery itself and every directory and file in it, NAS
-    artifacts excepted, sorted by their paths in the bag. Collected before
-    anything moves, since moving a directory can change its modification
-    time."""
+    """Return the delivery itself and every directory and file in it, except
+    what execution sets aside, sorted by their paths in the bag. Collected
+    before anything moves, since moving a directory can change its
+    modification time."""
     rows = [FileInfo("data", "directory", None, directory.stat().st_mtime_ns)]
     for dirpath, dirnames, filenames in os.walk(directory):
-        dirnames[:] = sorted(
-            name for name in dirnames if name not in NAS_ARTIFACT_NAMES
-        )
         current = Path(dirpath)
+        dirnames[:] = sorted(
+            name
+            for name in dirnames
+            if not set_aside_from_delivery(current.joinpath(name))
+        )
         for name in dirnames:
             path = current.joinpath(name)
             relative = path.relative_to(directory).as_posix()
@@ -525,9 +542,9 @@ def collect_file_info(directory: Path) -> list[FileInfo]:
                 FileInfo(f"data/{relative}", "directory", None, path.stat().st_mtime_ns)
             )
         for name in sorted(filenames):
-            if name in NAS_ARTIFACT_NAMES:
-                continue
             path = current.joinpath(name)
+            if set_aside_from_delivery(path):
+                continue
             relative = path.relative_to(directory).as_posix()
             stat_result = path.stat()
             rows.append(
@@ -569,16 +586,20 @@ def restore_directory_times(bag_directory: Path, rows: list[FileInfo]) -> None:
             os.utime(path, ns=(path.stat().st_atime_ns, row.mtime_ns))
 
 
-def set_aside_nas_artifacts(directory: Path, destination: Path) -> list[str]:
-    """Move every NAS artifact out of the delivery into `destination`,
-    keeping its relative path."""
+def set_aside_files(directory: Path, destination: Path) -> list[str]:
+    """Move every NAS artifact and operating system file out of the delivery
+    into `destination`, keeping its relative path."""
     artifacts = []
     for dirpath, dirnames, filenames in os.walk(directory):
         current = Path(dirpath)
         for name in [*dirnames, *filenames]:
-            if name in NAS_ARTIFACT_NAMES:
+            if set_aside_from_delivery(current.joinpath(name)):
                 artifacts.append(current.joinpath(name))
-        dirnames[:] = [name for name in dirnames if name not in NAS_ARTIFACT_NAMES]
+        dirnames[:] = [
+            name
+            for name in dirnames
+            if not set_aside_from_delivery(current.joinpath(name))
+        ]
     moved = []
     for artifact in artifacts:
         relative = artifact.relative_to(directory)
@@ -691,7 +712,7 @@ def execute(context: str, reference: str | None = None) -> None:
         working = batch_directory.joinpath(
             "STAGE_1_INITIAL", delivery.source.name
         ).rename(batch_directory.joinpath("STAGE_2_WORKING", name))
-        set_aside = set_aside_nas_artifacts(
+        set_aside = set_aside_files(
             working, batch_directory.joinpath("SET_ASIDE", name)
         )
         for relative in set_aside:

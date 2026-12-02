@@ -185,16 +185,18 @@ def test_alternate_identifier_adds_or_removes_fic():
     assert backup.alternate_identifier("2023-00018-FIC") == "2023-00018"
 
 
-def test_inspect_delivery_lists_system_files_and_nas_artifacts(volume):
+def test_inspect_delivery_lists_what_it_sets_aside_and_apple_double_files(volume):
     delivery = make_delivery(volume["root"], "SmithAB__2023-00018")
     delivery.joinpath("._notes.txt").write_bytes(b"resource fork")
+    delivery.joinpath(".Spotlight-V100").mkdir()
+    delivery.joinpath(".Spotlight-V100", "store.db").write_bytes(b"index")
 
     contents = backup.inspect_delivery(delivery, "SmithAB__2023-00018")
 
     assert contents.problems == []
-    assert contents.file_count == 4
-    assert contents.system_files == [".DS_Store", "._notes.txt"]
-    assert contents.nas_artifacts == ["letters/@eaDir"]
+    assert contents.file_count == 3
+    assert contents.apple_double_files == ["._notes.txt"]
+    assert contents.set_aside == [".Spotlight-V100/", ".DS_Store", "letters/@eaDir/"]
 
 
 def test_inspect_delivery_stops_on_symlinks_and_unlistable_names(volume):
@@ -343,7 +345,6 @@ def test_execute_bags_the_delivery_as_received_and_moves_it_to_sync(volume):
     assert bag.info["External-Identifier"] == "2023-00018"
     assert bag.info["ArchivesSpace-Accession-URI"] == "/repositories/2/accessions/18"
     assert sorted(bag.payload_entries()) == [
-        "data/.DS_Store",
         "data/letters/1950/letter.txt",
         "data/notes.txt",
     ]
@@ -354,7 +355,7 @@ def test_execute_bags_the_delivery_as_received_and_moves_it_to_sync(volume):
     assert "data\tdirectory\t\t2001-02-03T04:05:06.123456789Z" in rows
     assert "data/empty\tdirectory\t\t2001-02-03T04:05:06.123456789Z" in rows
     assert "data/notes.txt\tfile\t5\t2001-02-03T04:05:06.123456789Z" in rows
-    assert not any("@eaDir" in row for row in rows)
+    assert not any("@eaDir" in row or ".DS_Store" in row for row in rows)
 
     for path in (
         "data",
@@ -374,7 +375,33 @@ def test_execute_bags_the_delivery_as_received_and_moves_it_to_sync(volume):
     assert batch_directory.joinpath(
         "SET_ASIDE", "SmithAB__2023-00018", "letters", "@eaDir", "thumb.jpg"
     ).is_file()
+    assert batch_directory.joinpath(
+        "SET_ASIDE", "SmithAB__2023-00018", ".DS_Store"
+    ).is_file()
     assert list((root / SOURCE).iterdir()) == []
+
+
+def test_execute_sets_operating_system_files_aside_and_bags_apple_double_files(volume):
+    root = volume["root"]
+    delivery = make_delivery(root, "SmithAB__2023-00018")
+    delivery.joinpath("letters", "Thumbs.db").write_bytes(b"thumbnails")
+    delivery.joinpath("letters", "._letter.txt").write_bytes(b"resource fork")
+    delivery.joinpath(".Trashes", "501").mkdir(parents=True)
+    delivery.joinpath(".Trashes", "501", "old.txt").write_text("old")
+
+    backup.execute("Intake")
+
+    bag = bagit.Bag(str(root / SYNC / "SmithAB__2023-00018"))
+    bag.validate()
+    assert sorted(bag.payload_entries()) == [
+        "data/letters/._letter.txt",
+        "data/letters/1950/letter.txt",
+        "data/notes.txt",
+    ]
+    (batch_directory,) = (root / "_batches").glob("*--backup")
+    set_aside = batch_directory / "SET_ASIDE" / "SmithAB__2023-00018"
+    assert set_aside.joinpath("letters", "Thumbs.db").is_file()
+    assert set_aside.joinpath(".Trashes", "501", "old.txt").is_file()
 
 
 def test_finalize_records_the_bag_and_moves_it_to_the_top_level(volume, tmp_path):
@@ -543,20 +570,22 @@ def test_check_directories_requires_every_directory(volume):
         backup.check_directories("Intake")
 
 
-def test_inspect_delivery_keeps_a_mac_icon_file_but_stops_on_ambiguous_paths(volume):
+def test_inspect_delivery_sets_a_mac_icon_file_aside_but_stops_on_ambiguous_paths(
+    volume,
+):
     delivery = make_delivery(volume["root"], "SmithAB__2023-00018")
     delivery.joinpath("Icon\r").write_bytes(b"")
     delivery.joinpath("budget%0D.txt").write_text("x")
 
     contents = backup.inspect_delivery(delivery, "SmithAB__2023-00018")
 
-    assert "Icon\r" in contents.system_files
+    assert "Icon\r" in contents.set_aside
     assert [problem for problem in contents.problems] == [
         "'budget%0D.txt': path contains %0A or %0D, which a BagIt manifest reads as a line break"
     ]
 
 
-def test_execute_bags_a_mac_icon_file_that_bagit_can_read_back(volume):
+def test_execute_sets_a_mac_icon_file_aside(volume):
     root = volume["root"]
     delivery = make_delivery(root, "SmithAB__2023-00018")
     delivery.joinpath("letters", "Icon\r").write_bytes(b"")
@@ -565,4 +594,8 @@ def test_execute_bags_a_mac_icon_file_that_bagit_can_read_back(volume):
 
     bag = bagit.Bag(str(root / SYNC / "SmithAB__2023-00018"))
     bag.validate()
-    assert "data/letters/Icon\r" in bag.payload_entries()
+    assert "data/letters/Icon\r" not in bag.payload_entries()
+    (batch_directory,) = (root / "_batches").glob("*--backup")
+    assert batch_directory.joinpath(
+        "SET_ASIDE", "SmithAB__2023-00018", "letters", "Icon\r"
+    ).is_file()

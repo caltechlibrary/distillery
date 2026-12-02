@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- a backup delivery holding a `.DS_Store` file is no longer stuck waiting for Assayer: Synology Cloud Sync doesn’t upload `.DS_Store`, so its bag could never be confirmed. Operating system files and directories inside a delivery, such as `.DS_Store`, `Thumbs.db`, `desktop.ini`, `Icon\r`, and `.Spotlight-V100`, are now set aside in the batch directory with the NAS files instead of bagged, and validation lists them there; AppleDouble `._` files are still bagged, since they can hold a resource fork
+
 ## [4.0.0] - 2026-12-02
 
 ### Changed
