@@ -27,17 +27,27 @@ transcoded. `preservation execute` replaces each uncompressed video master
 with a verified FFV1 copy, mints any missing ARKs, writes a new OCFL version
 for each archival object, and updates ArchivesSpace.
 
-`backup` keeps a copy of each delivery on an intake volume exactly as it
-arrived. Each delivery is a directory named for a slug and its accession,
-such as `SmithAB__2023-00018`. `backup validate` checks the deliveries,
-`backup execute` makes each one a [BagIt](https://www.rfc-editor.org/rfc/rfc8493)
-bag and moves it where it is uploaded to S3, and `backup finalize`, once
-Assayer has confirmed the upload, records the bag in ArchivesSpace as a
-digital object linked to its accession and moves it to the top of the
-volume.
+`backup` keeps a copy of each delivery on an intake volume as it arrived.
+`backup validate` checks the deliveries, `backup execute` makes each one a
+[BagIt](https://www.rfc-editor.org/rfc/rfc8493) bag and moves it where it is
+uploaded to S3, and `backup finalize`, once Assayer has confirmed the upload,
+records the bag in ArchivesSpace as a digital object linked to its accession
+and moves it to the top of the volume.
 
 The design decisions behind the preservation storage are recorded in
 [docs/decisions/](docs/decisions/).
+
+## Caltech Library packages
+
+Distillery depends on three packages of ours, installed from their GitHub
+repositories:
+
+- [arkminter](https://github.com/caltechlibrary/arkminter) mints ARKs and
+  writes their redirects to the resolver.
+- [athanor](https://github.com/caltechlibrary/athanor) transcodes
+  uncompressed video masters to FFV1 and verifies each copy.
+- [cascflow](https://github.com/caltechlibrary/cascflow) is the ArchivesSpace
+  workflow library shared with Alchemist, including the OCFL writer.
 
 ## Configuration
 
