@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.2.0] - 2026-12-11
+
 ### Added
 
 - `preservation validate` and `preservation execute` accept subdirectories inside an item directory, as born-digital material often has them. The item directory’s name is left out, and every file beneath it keeps its path relative to that directory under `content/`, so flat items are preserved as before ([ADR 0008](docs/decisions/0008-preserve-subdirectories-within-an-item.md))
@@ -228,7 +230,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - pin workflow dependencies
 - upgrade dependencies
 
-[Unreleased]: https://github.com/caltechlibrary/distillery/compare/v4.1.1...HEAD
+[Unreleased]: https://github.com/caltechlibrary/distillery/compare/v4.2.0...HEAD
+[4.2.0]: https://github.com/caltechlibrary/distillery/compare/v4.1.1...v4.2.0
 [4.1.1]: https://github.com/caltechlibrary/distillery/compare/v4.1.0...v4.1.1
 [4.1.0]: https://github.com/caltechlibrary/distillery/compare/v4.0.0...v4.1.0
 [4.0.0]: https://github.com/caltechlibrary/distillery/compare/v3.0.0...v4.0.0
