@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.1.1] - 2026-12-11
+
 ### Fixed
 
 - preservation no longer publishes the digital object: a digital object Distillery creates stays unpublished, and an existing one keeps its published setting (cascflow v6.0.0)
@@ -216,7 +218,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - pin workflow dependencies
 - upgrade dependencies
 
-[Unreleased]: https://github.com/caltechlibrary/distillery/compare/v4.1.0...HEAD
+[Unreleased]: https://github.com/caltechlibrary/distillery/compare/v4.1.1...HEAD
+[4.1.1]: https://github.com/caltechlibrary/distillery/compare/v4.1.0...v4.1.1
 [4.1.0]: https://github.com/caltechlibrary/distillery/compare/v4.0.0...v4.1.0
 [4.0.0]: https://github.com/caltechlibrary/distillery/compare/v3.0.0...v4.0.0
 [3.0.0]: https://github.com/caltechlibrary/distillery/compare/v2.7.4...v3.0.0
