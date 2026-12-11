@@ -60,8 +60,8 @@ wheels = [
 
 [[package]]
 name = "cascflow"
-version = "5.2.0"
-source = { git = "https://github.com/caltechlibrary/cascflow?tag=v5.2.0#b5646742a6bd9b0a1eebde04ec7a5a53f23d8732" }
+version = "6.0.0"
+source = { git = "https://github.com/caltechlibrary/cascflow?tag=v6.0.0#5d0eeed13f788d8b22cb1dc80fbd618c28aedd64" }
 dependencies = [
     { name = "backoff" },
     { name = "boto3" },
@@ -178,7 +178,7 @@ requires-dist = [
     { name = "arkminter", git = "https://github.com/caltechlibrary/arkminter?tag=v1.0.0" },
     { name = "athanor", git = "https://github.com/caltechlibrary/athanor?tag=v0.2.0" },
     { name = "bagit", specifier = ">=1.9.0" },
-    { name = "cascflow", git = "https://github.com/caltechlibrary/cascflow?tag=v5.2.0" },
+    { name = "cascflow", git = "https://github.com/caltechlibrary/cascflow?tag=v6.0.0" },
     { name = "python-decouple" },
 ]
 
