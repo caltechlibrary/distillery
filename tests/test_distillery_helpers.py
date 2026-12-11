@@ -19,17 +19,28 @@ def make_settings_validation_results(**overrides):
     return base
 
 
-def make_validation_results(**overrides):
+def make_validation_results(source_path, **overrides):
     base = {
         "eligible_archival_objects": {"aspace_1": {}},
         "ineligible_archival_objects": [],
         "nested_directories": [],
         "empty_directories": [],
         "file_count": 1,
-        "source_path": None,
+        "source_path": source_path,
     }
     base.update(overrides)
     return base
+
+
+class PlentyOfDiskSpace:
+    total = 10 * (1024**3)
+    used = 1 * (1024**3)
+    free = 9 * (1024**3)
+
+
+def allow_storage_check(monkeypatch, tmp_path):
+    monkeypatch.setattr(distillery, "config", lambda key, **kwargs: str(tmp_path))
+    monkeypatch.setattr(distillery.shutil, "disk_usage", lambda _p: PlentyOfDiskSpace())
 
 
 def test_chunk_hashes_returns_expected_digests_for_known_bytes(tmp_path):
@@ -395,16 +406,16 @@ def test_build_version_files_maps_filenames_to_digests_and_sources(tmp_path):
     file2.write_bytes(b"bbb")
     archival_object = {"component_id": "aspace_1", "title": "Test"}
 
-    files, fixity, sources, ao_bytes = distillery.build_version_files(
-        archival_object, [file1, file2]
+    digests, fixity, sources, ao_bytes = distillery.build_version_files(
+        archival_object, {"a.txt": file1, "b.txt": file2}
     )
 
-    assert set(files.keys()) == {"a.txt", "b.txt", "_metadata-aspace_1.json"}
-    assert files["a.txt"] == hashlib.sha256(b"aaa").hexdigest()
+    assert set(digests.keys()) == {"a.txt", "b.txt", "_metadata-aspace_1.json"}
+    assert digests["a.txt"] == hashlib.sha256(b"aaa").hexdigest()
     assert fixity["md5"]["a.txt"] == hashlib.md5(b"aaa").hexdigest()
     assert sources["a.txt"] == file1
     assert ao_bytes == json.dumps(archival_object, indent=4).encode()
-    assert files["_metadata-aspace_1.json"] == hashlib.sha256(ao_bytes).hexdigest()
+    assert digests["_metadata-aspace_1.json"] == hashlib.sha256(ao_bytes).hexdigest()
     assert fixity["md5"]["_metadata-aspace_1.json"] == hashlib.md5(ao_bytes).hexdigest()
 
 
@@ -422,7 +433,7 @@ def test_write_ocfl_version_writes_content_and_inventory(tmp_path, monkeypatch):
         "external_ark_url": "https://n2t.net/ark:99999/b3xq7z",
     }
 
-    inventory = distillery.write_ocfl_version(archival_object, [filepath])
+    inventory = distillery.write_ocfl_version(archival_object, {"photo.tif": filepath})
 
     assert inventory["head"] == "v0001"
     object_root = mount_parent / "ocfl-storage" / "b3x" / "q7z" / "b3xq7z"
@@ -452,7 +463,7 @@ def test_write_ocfl_version_logs_vault_url_of_object_root(
     }
 
     with caplog.at_level(logging.INFO, logger=distillery.logger.name):
-        distillery.write_ocfl_version(archival_object, [filepath])
+        distillery.write_ocfl_version(archival_object, {"photo.tif": filepath})
 
     assert (
         "OCFL VERSION WRITTEN: v0001 → https://vault.example.edu/b3x/q7z/b3xq7z/"
@@ -477,7 +488,7 @@ def test_write_ocfl_version_writes_ark_compact_name_as_inventory_id(
         "external_ark_url": "https://n2t.net/ark:99999/b3xq7z",
     }
 
-    inventory = distillery.write_ocfl_version(archival_object, [filepath])
+    inventory = distillery.write_ocfl_version(archival_object, {"photo.tif": filepath})
 
     assert inventory["id"] == "ark:99999/b3xq7z"
 
@@ -500,8 +511,10 @@ def test_write_ocfl_version_does_not_recopy_unchanged_content_on_second_version(
         "external_ark_url": "https://n2t.net/ark:99999/b3xq7z",
     }
 
-    distillery.write_ocfl_version(archival_object, [photo])
-    inventory = distillery.write_ocfl_version(archival_object, [photo, audio])
+    distillery.write_ocfl_version(archival_object, {"photo.tif": photo})
+    inventory = distillery.write_ocfl_version(
+        archival_object, {"photo.tif": photo, "audio.wav": audio}
+    )
 
     object_root = mount_parent / "ocfl-storage" / "b3x" / "q7z" / "b3xq7z"
     assert inventory["head"] == "v0002"
@@ -708,7 +721,7 @@ def test_process_archival_object_preservation_files_writes_version_and_updates_a
     )
 
     distillery.process_archival_object_preservation_files(
-        archival_object, "/digital_objects/1", [filepath]
+        archival_object, "/digital_objects/1", {"photo.tif": filepath}
     )
 
     # preservation writes nothing to S3: the OCFL object lives on the NAS
@@ -727,32 +740,53 @@ def test_process_archival_object_preservation_files_writes_version_and_updates_a
     assert len(ocfl_notes) == 1
 
 
-def test_validate_digital_files_for_preservation_raises_when_no_files_found():
-    validation_results = make_validation_results(file_count=0)
+def test_validate_digital_files_for_preservation_raises_when_no_files_found(tmp_path):
+    source_path = tmp_path / "source"
+    source_path.mkdir()
 
     with pytest.raises(cascflow.ValidationFailed, match="NO FILES FOUND"):
-        distillery.validate_digital_files_for_preservation(validation_results)
+        distillery.validate_digital_files_for_preservation(
+            make_validation_results(source_path)
+        )
 
 
-def test_validate_digital_files_for_preservation_raises_for_ineligible_archival_objects():
+def test_validate_digital_files_for_preservation_raises_for_ineligible_archival_objects(
+    tmp_path,
+):
+    source_path = tmp_path / "source"
+    source_path.mkdir()
+    (source_path / "aspace_bad_1.tif").write_bytes(b"abc")
     validation_results = make_validation_results(
+        source_path,
         ineligible_archival_objects=[
             {
                 "component_id": "aspace_bad_1",
                 "detail": "❌ ARCHIVAL OBJECT NOT FOUND: aspace_bad_1",
             }
-        ]
+        ],
     )
 
     with pytest.raises(RuntimeError, match="INELIGIBLE ARCHIVAL OBJECTS FOUND"):
         distillery.validate_digital_files_for_preservation(validation_results)
 
 
-def test_validate_digital_files_for_preservation_raises_for_nested_directories():
-    validation_results = make_validation_results(nested_directories=["nested/dir"])
+def test_validate_digital_files_for_preservation_accepts_nested_directories(
+    tmp_path, monkeypatch, caplog
+):
+    source_path = tmp_path / "source"
+    nested = source_path / "aspace_1" / "Folder1" / "deeper"
+    nested.mkdir(parents=True)
+    (source_path / "aspace_1" / "top.pdf").write_bytes(b"a")
+    (nested / "deep.tif").write_bytes(b"b")
+    allow_storage_check(monkeypatch, tmp_path)
 
-    with pytest.raises(RuntimeError, match="NESTED DIRECTORIES FOUND"):
-        distillery.validate_digital_files_for_preservation(validation_results)
+    with caplog.at_level(logging.INFO, logger="distillery"):
+        distillery.validate_digital_files_for_preservation(
+            make_validation_results(source_path, nested_directories=["ignored"])
+        )
+
+    # counts every file beneath the item, not cascflow's one level
+    assert "FILE COUNT: 2" in caplog.text
 
 
 def test_validate_digital_files_for_preservation_raises_for_reserved_filename(
@@ -763,10 +797,25 @@ def test_validate_digital_files_for_preservation_raises_for_reserved_filename(
     aspace_dir.mkdir(parents=True)
     (aspace_dir / "_metadata-aspace_1.json").write_text("{}")
 
-    validation_results = make_validation_results(source_path=source_path)
+    validation_results = make_validation_results(source_path)
 
     with pytest.raises(RuntimeError, match="RESERVED FILENAME"):
         distillery.validate_digital_files_for_preservation(validation_results)
+
+
+def test_validate_digital_files_for_preservation_allows_reserved_filename_in_a_subdirectory(
+    tmp_path, monkeypatch
+):
+    # only the top of content/ holds the metadata snapshot
+    source_path = tmp_path / "source"
+    subdirectory = source_path / "aspace_1" / "Folder1"
+    subdirectory.mkdir(parents=True)
+    (subdirectory / "_metadata-aspace_1.json").write_text("{}")
+    allow_storage_check(monkeypatch, tmp_path)
+
+    distillery.validate_digital_files_for_preservation(
+        make_validation_results(source_path)
+    )
 
 
 def test_validate_digital_files_for_preservation_allows_non_matching_metadata_filename(
@@ -778,18 +827,11 @@ def test_validate_digital_files_for_preservation_allows_non_matching_metadata_fi
     aspace_dir = source_path / "aspace_1"
     aspace_dir.mkdir(parents=True)
     (aspace_dir / "_metadata-some_other_id.json").write_text("{}")
+    allow_storage_check(monkeypatch, tmp_path)
 
-    class DummyDiskUsage:
-        total = 10 * (1024**3)
-        used = 1 * (1024**3)
-        free = 9 * (1024**3)
-
-    monkeypatch.setattr(distillery, "config", lambda key, **kwargs: str(tmp_path))
-    monkeypatch.setattr(distillery.shutil, "disk_usage", lambda _p: DummyDiskUsage())
-
-    validation_results = make_validation_results(source_path=source_path)
-
-    distillery.validate_digital_files_for_preservation(validation_results)
+    distillery.validate_digital_files_for_preservation(
+        make_validation_results(source_path)
+    )
 
 
 def test_validate_digital_files_for_preservation_raises_when_space_is_insufficient(
@@ -808,37 +850,133 @@ def test_validate_digital_files_for_preservation_raises_when_space_is_insufficie
     monkeypatch.setattr(distillery, "config", lambda key, **kwargs: str(tmp_path))
     monkeypatch.setattr(distillery.shutil, "disk_usage", lambda _p: DummyDiskUsage())
 
-    validation_results = make_validation_results(source_path=source_path)
+    validation_results = make_validation_results(source_path)
 
     with pytest.raises(RuntimeError, match="INSUFFICIENT LOCAL SPACE"):
         distillery.validate_digital_files_for_preservation(validation_results)
 
 
-def test_validate_digital_files_for_preservation_raises_for_empty_directories():
-    validation_results = make_validation_results(empty_directories=["empty_dir"])
-
-    with pytest.raises(RuntimeError, match="EMPTY DIRECTORIES FOUND"):
-        distillery.validate_digital_files_for_preservation(validation_results)
-
-
-def test_validate_digital_files_for_preservation_happy_path_no_exception(
-    tmp_path, monkeypatch
+def test_validate_digital_files_for_preservation_raises_for_an_item_without_files(
+    tmp_path,
 ):
     source_path = tmp_path / "source"
-    source_path.mkdir()
-    (source_path / "aspace_1").write_bytes(b"abc")
+    (source_path / "aspace_1.tif").parent.mkdir()
+    (source_path / "aspace_1.tif").write_bytes(b"abc")
+    (source_path / "aspace_2" / "Folder2" / "empty").mkdir(parents=True)
 
-    class DummyDiskUsage:
-        total = 10 * (1024**3)
-        used = 1 * (1024**3)
-        free = 9 * (1024**3)
+    with pytest.raises(RuntimeError, match="EMPTY DIRECTORIES FOUND"):
+        distillery.validate_digital_files_for_preservation(
+            make_validation_results(source_path)
+        )
 
-    monkeypatch.setattr(distillery, "config", lambda key, **kwargs: str(tmp_path))
-    monkeypatch.setattr(distillery.shutil, "disk_usage", lambda _p: DummyDiskUsage())
 
-    validation_results = make_validation_results(source_path=source_path)
+def test_validate_digital_files_for_preservation_accepts_flat_items_without_warnings(
+    tmp_path, monkeypatch, caplog
+):
+    source_path = tmp_path / "source"
+    (source_path / "aspace_1").mkdir(parents=True)
+    (source_path / "aspace_1" / "aspace_1_0001.tif").write_bytes(b"a")
+    (source_path / "aspace_1" / "aspace_1_0002.tif").write_bytes(b"b")
+    (source_path / "aspace_2.pdf").write_bytes(b"c")
+    allow_storage_check(monkeypatch, tmp_path)
 
-    distillery.validate_digital_files_for_preservation(validation_results)
+    with caplog.at_level(logging.INFO, logger="distillery"):
+        distillery.validate_digital_files_for_preservation(
+            make_validation_results(source_path)
+        )
+
+    assert "FILE COUNT: 3" in caplog.text
+    for warning in (
+        "ONLY ONE DIRECTORY",
+        "EMPTY DIRECTORIES",
+        "MAY NOT COPY CLEANLY",
+        "DIFFER ONLY IN LETTER CASE",
+    ):
+        assert warning not in caplog.text
+
+
+def test_validate_digital_files_for_preservation_warns_about_empty_subdirectories(
+    tmp_path, monkeypatch, caplog
+):
+    source_path = tmp_path / "source"
+    item = source_path / "aspace_1"
+    (item / "Folder1" / "notes").mkdir(parents=True)
+    (item / "Folder1" / "drafts" / "old").mkdir(parents=True)
+    (item / "Folder1" / "image.tif").write_bytes(b"abc")
+    # holds a file only two levels down, so neither directory is empty
+    (item / "Folder1" / "photos" / "2005").mkdir(parents=True)
+    (item / "Folder1" / "photos" / "2005" / "a.tif").write_bytes(b"a")
+    allow_storage_check(monkeypatch, tmp_path)
+
+    with caplog.at_level(logging.WARNING, logger="distillery"):
+        distillery.validate_digital_files_for_preservation(
+            make_validation_results(source_path)
+        )
+
+    assert "photos" not in caplog.text
+    assert "EMPTY DIRECTORIES WILL NOT BE PRESERVED" in caplog.text
+    assert "aspace_1/Folder1/notes/" in caplog.text
+    # only the outermost of nested empty directories
+    assert "aspace_1/Folder1/drafts/\n" in caplog.text + "\n"
+    assert "drafts/old" not in caplog.text
+
+
+def test_validate_digital_files_for_preservation_warns_about_a_single_directory(
+    tmp_path, monkeypatch, caplog
+):
+    source_path = tmp_path / "source"
+    (source_path / "aspace_1" / "Folder1").mkdir(parents=True)
+    (source_path / "aspace_1" / "Folder1" / "a.pdf").write_bytes(b"abc")
+    (source_path / "aspace_2").mkdir()
+    (source_path / "aspace_2" / "b.pdf").write_bytes(b"abc")
+    allow_storage_check(monkeypatch, tmp_path)
+
+    with caplog.at_level(logging.WARNING, logger="distillery"):
+        distillery.validate_digital_files_for_preservation(
+            make_validation_results(source_path)
+        )
+
+    assert (
+        "ONLY ONE DIRECTORY IN aspace_1; ITS FILES WILL BE PRESERVED UNDER "
+        "content/Folder1/" in caplog.text
+    )
+    assert "ONLY ONE DIRECTORY IN aspace_2" not in caplog.text
+
+
+def test_validate_digital_files_for_preservation_warns_about_unportable_paths(
+    tmp_path, monkeypatch, caplog
+):
+    source_path = tmp_path / "source"
+    item = source_path / "aspace_1"
+    item.mkdir(parents=True)
+    (item / "plain name & (copy).pdf").write_bytes(b"a")
+    (item / "Report.pdf").write_bytes(b"b")
+    (item / ("a" * 201)).write_bytes(b"c")
+    allow_storage_check(monkeypatch, tmp_path)
+    filepaths_by_logical_path = {
+        "plain name & (copy).pdf": item / "plain name & (copy).pdf",
+        "Report.pdf": item / "Report.pdf",
+        "report.pdf": item / "Report.pdf",
+        "Cafe\u0301.pdf": item / "Report.pdf",
+        "a" * 201: item / ("a" * 201),
+        "what?.pdf": item / "Report.pdf",
+    }
+
+    with caplog.at_level(logging.WARNING, logger="distillery"):
+        distillery.warn_about_unportable_paths({item: filepaths_by_logical_path})
+
+    assert "plain name & (copy).pdf" not in caplog.text
+    assert "Cafe\u0301.pdf is not in Unicode NFC form" in caplog.text
+    assert "201 characters long, over 200" in caplog.text
+    assert "characters Windows can’t store in 'what?.pdf': '?'" in caplog.text
+    assert "aspace_1: Report.pdf and report.pdf" in caplog.text
+
+
+def test_path_portability_problems_flags_trailing_space_or_period():
+    assert distillery.path_portability_problems("ok/name.pdf") == []
+    assert distillery.path_portability_problems("folder./name.pdf") == [
+        "a name ending in a space or period: 'folder.'"
+    ]
 
 
 def test_validate_settings_for_preservation_raises_for_missing_settings():
@@ -1070,6 +1208,11 @@ def make_item(tmp_path):
     return paths
 
 
+def as_filepaths_by_logical_path(paths):
+    """{logical path: path} for files directly in one item directory."""
+    return {path.name: path for path in sorted(paths)}
+
+
 def fake_assess(path, ffprobe=None):
     if path.name.endswith("_prsv.mov"):
         return athanor.Assessment(path, transcode=True)
@@ -1186,10 +1329,12 @@ def test_transcoded_videos_replaces_the_master_and_drops_md5_files(
     monkeypatch.setattr(athanor, "transcode", fake_transcode)
     paths = make_item(tmp_path)
 
-    with distillery.transcoded_videos(sorted(paths.values())) as preserved:
-        names = [path.name for path in preserved]
-        work_dir = preserved[0].parent if preserved[0].name == "reel_FFV1.mkv" else None
-        assert all(path.exists() for path in preserved)
+    with distillery.transcoded_videos(
+        as_filepaths_by_logical_path(paths.values())
+    ) as preserved:
+        names = list(preserved)
+        work_dir = preserved["reel_FFV1.mkv"].parent.parent
+        assert all(path.exists() for path in preserved.values())
 
     assert names == [
         "reel_FFV1.mkv",
@@ -1208,10 +1353,14 @@ def test_transcoded_videos_passes_files_through_without_uncompressed_video(
     monkeypatch.setattr(distillery, "config", make_video_config(tmp_path))
     monkeypatch.setattr(athanor, "assess", fake_assess)
     paths = make_item(tmp_path)
-    filepaths = [paths["access"], paths["access_md5"], paths["xml"]]
+    filepaths_by_logical_path = as_filepaths_by_logical_path(
+        [paths["access"], paths["access_md5"], paths["xml"]]
+    )
 
-    with distillery.transcoded_videos(filepaths) as preserved:
-        assert preserved == [paths["access"], paths["xml"]]
+    with distillery.transcoded_videos(filepaths_by_logical_path) as preserved:
+        assert preserved == as_filepaths_by_logical_path(
+            [paths["access"], paths["xml"]]
+        )
 
     assert not distillery.ocfl_staging_root().exists()
 
@@ -1231,7 +1380,9 @@ def test_transcoded_videos_stops_when_a_kept_video_does_not_match_its_md5(
 
     with caplog.at_level(logging.ERROR, logger="distillery"):
         with pytest.raises(RuntimeError, match="MD5 FILE MISMATCH: reel_access.mp4"):
-            with distillery.transcoded_videos(sorted(paths.values())):
+            with distillery.transcoded_videos(
+                as_filepaths_by_logical_path(paths.values())
+            ):
                 pytest.fail("the batch should stop before preserving anything")
 
     assert hashlib.md5(b"access").hexdigest() in caplog.text
@@ -1249,8 +1400,10 @@ def test_transcoded_videos_stops_on_a_failed_transcode(tmp_path, monkeypatch):
 
     monkeypatch.setattr(athanor, "transcode", failing_transcode)
 
-    with pytest.raises(cascflow.ValidationFailed, match="frame count mismatch") as raised:
-        with distillery.transcoded_videos(sorted(paths.values())):
+    with pytest.raises(
+        cascflow.ValidationFailed, match="frame count mismatch"
+    ) as raised:
+        with distillery.transcoded_videos(as_filepaths_by_logical_path(paths.values())):
             pytest.fail("the batch should stop before preserving anything")
 
     assert isinstance(raised.value.__cause__, athanor.VerificationFailed)
@@ -1268,7 +1421,7 @@ def test_transcoded_videos_lets_a_tool_failure_through(tmp_path, monkeypatch):
     monkeypatch.setattr(athanor, "transcode", failing_transcode)
 
     with pytest.raises(athanor.AthanorError) as raised:
-        with distillery.transcoded_videos(sorted(paths.values())):
+        with distillery.transcoded_videos(as_filepaths_by_logical_path(paths.values())):
             pytest.fail("the batch should stop before preserving anything")
 
     assert not isinstance(raised.value, cascflow.ValidationFailed)
@@ -1286,7 +1439,9 @@ def test_transcoded_videos_refuses_to_overwrite_a_source_file_name(
     existing.write_bytes(b"already here")
 
     with pytest.raises(RuntimeError, match="reel_FFV1.mkv"):
-        with distillery.transcoded_videos(sorted([*paths.values(), existing])):
+        with distillery.transcoded_videos(
+            as_filepaths_by_logical_path([*paths.values(), existing])
+        ):
             pytest.fail("the batch should stop before preserving anything")
 
 
@@ -1336,7 +1491,7 @@ def test_transcoded_master_is_preserved_as_ffv1(tmp_path, monkeypatch):
         "external_ark_url": "https://n2t.net/ark:99999/b3xq7z",
     }
 
-    with distillery.transcoded_videos(sorted(item.iterdir())) as preserved:
+    with distillery.transcoded_videos(distillery.item_filepaths(item)) as preserved:
         inventory = distillery.write_ocfl_version(archival_object, preserved)
 
     content = (
@@ -1355,3 +1510,192 @@ def test_transcoded_master_is_preserved_as_ffv1(tmp_path, monkeypatch):
     assert master_md5 in (content / "reel_TRANSCODE.md").read_text()
     assert list((mount_parent / "ocfl-staging").iterdir()) == []
     assert master.exists()
+
+
+# Nested directories (ADR 0008)
+
+
+def test_item_filepaths_keeps_a_top_level_file_name(tmp_path):
+    item = tmp_path / "aspace_1.tif"
+    item.write_bytes(b"abc")
+
+    assert distillery.item_filepaths(item) == {"aspace_1.tif": item}
+
+
+def test_item_filepaths_drops_the_item_directory_and_keeps_everything_below(tmp_path):
+    item = tmp_path / "aspace_1"
+    (item / "Folder1" / "Draft paper").mkdir(parents=True)
+    (item / "Folder1" / "a.pdf").write_bytes(b"a")
+    (item / "Folder1" / "Draft paper" / "b.pdf").write_bytes(b"b")
+    (item / "Folder1" / "empty").mkdir()
+
+    assert distillery.item_filepaths(item) == {
+        "Folder1/Draft paper/b.pdf": item / "Folder1" / "Draft paper" / "b.pdf",
+        "Folder1/a.pdf": item / "Folder1" / "a.pdf",
+    }
+
+
+def test_write_ocfl_version_keeps_subdirectories_under_content(tmp_path, monkeypatch):
+    mount_parent = tmp_path / "mount"
+    monkeypatch.setattr(
+        distillery, "config", make_preservation_mount_config(mount_parent)
+    )
+    item = tmp_path / "source" / "aspace_1"
+    (item / "Folder1" / "Movies").mkdir(parents=True)
+    pdf = item / "Folder1" / "Movies" / "2005 2 8 notes.pdf"
+    pdf.write_bytes(b"pdf")
+    archival_object = {
+        "component_id": "aspace_1",
+        "external_ark_url": "https://n2t.net/ark:99999/b3xq7z",
+    }
+
+    inventory = distillery.write_ocfl_version(
+        archival_object, distillery.item_filepaths(item)
+    )
+
+    content = (
+        mount_parent / "ocfl-storage" / "b3x" / "q7z" / "b3xq7z" / "v0001" / "content"
+    )
+    assert (
+        content / "Folder1" / "Movies" / "2005 2 8 notes.pdf"
+    ).read_bytes() == b"pdf"
+    assert (content / "_metadata-aspace_1.json").exists()
+    assert distillery.build_inventory_manifest_note(inventory)["content"] == [
+        "Folder1/Movies/2005 2 8 notes.pdf\n_metadata-aspace_1.json"
+    ]
+
+
+def make_nested_video_item(tmp_path):
+    """Two reels whose masters share a name, each in its own directory."""
+    item = tmp_path / "source" / "aspace_1"
+    for reel in ("reel1", "reel2"):
+        directory = item / reel
+        directory.mkdir(parents=True)
+        (directory / "film_prsv.mov").write_bytes(reel.encode())
+        (directory / "film_prsv.mov.md5").write_text("0" * 32)
+        (directory / "film_access.mp4").write_bytes(b"access")
+    return item
+
+
+def test_transcoded_videos_keeps_each_ffv1_copy_in_its_directory(tmp_path, monkeypatch):
+    monkeypatch.setattr(distillery, "config", make_video_config(tmp_path))
+    monkeypatch.setattr(athanor, "assess", fake_assess)
+    monkeypatch.setattr(athanor, "transcode", fake_transcode)
+    filepaths_by_logical_path = distillery.item_filepaths(
+        make_nested_video_item(tmp_path)
+    )
+
+    with distillery.transcoded_videos(filepaths_by_logical_path) as preserved:
+        logical_paths = list(preserved)
+        sources = {path.parent for path in preserved.values() if path.suffix == ".mkv"}
+
+    assert logical_paths == [
+        "reel1/film_FFV1.mkv",
+        "reel1/film_TRANSCODE.md",
+        "reel1/film_access.mp4",
+        "reel2/film_FFV1.mkv",
+        "reel2/film_TRANSCODE.md",
+        "reel2/film_access.mp4",
+    ]
+    # each master is transcoded in its own working directory
+    assert len(sources) == 2
+
+
+def test_planned_logical_paths_match_what_transcoding_yields(tmp_path, monkeypatch):
+    monkeypatch.setattr(distillery, "config", make_video_config(tmp_path))
+    monkeypatch.setattr(athanor, "assess", fake_assess)
+    monkeypatch.setattr(athanor, "transcode", fake_transcode)
+    filepaths_by_logical_path = distillery.item_filepaths(
+        make_nested_video_item(tmp_path)
+    )
+    assessments = distillery.assess_videos(list(filepaths_by_logical_path.values()))
+
+    planned = distillery.planned_logical_paths(filepaths_by_logical_path, assessments)
+    with distillery.transcoded_videos(filepaths_by_logical_path) as preserved:
+        assert planned == list(preserved)
+
+
+def test_transcoded_videos_refuses_an_ffv1_name_beside_its_master(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(distillery, "config", make_video_config(tmp_path))
+    monkeypatch.setattr(athanor, "assess", fake_assess)
+    item = make_nested_video_item(tmp_path)
+    (item / "reel2" / "film_FFV1.mkv").write_bytes(b"already here")
+
+    with pytest.raises(RuntimeError, match="reel2/film_FFV1.mkv"):
+        with distillery.transcoded_videos(distillery.item_filepaths(item)):
+            pytest.fail("the batch should stop before preserving anything")
+
+
+def test_render_content_tree_draws_directories_and_shortens_long_ones():
+    logical_paths = [
+        "_metadata-aspace_7.json",
+        "Folder1/Movies/1_first_run/a.mp4",
+        "Folder1/Movies/2005 2 8 notes.pdf",
+        *[f"Folder1/Images/image{n:02d}.tif" for n in range(12)],
+    ]
+
+    lines = distillery.render_content_tree(logical_paths)
+
+    assert lines == [
+        "content/",
+        "├── Folder1/",
+        "│   ├── Images/",
+        "│   │   ├── image00.tif",
+        "│   │   ├── image01.tif",
+        "│   │   ├── image02.tif",
+        "│   │   ├── image03.tif",
+        "│   │   ├── image04.tif",
+        "│   │   ├── image05.tif",
+        "│   │   ├── image06.tif",
+        "│   │   ├── image07.tif",
+        "│   │   ├── image08.tif",
+        "│   │   ├── image09.tif",
+        "│   │   └── … and 2 more files",
+        "│   └── Movies/",
+        "│       ├── 1_first_run/",
+        "│       │   └── a.mp4",
+        "│       └── 2005 2 8 notes.pdf",
+        "└── _metadata-aspace_7.json",
+    ]
+
+
+def test_render_content_tree_counts_one_hidden_file_in_the_singular():
+    logical_paths = [f"image{n:02d}.tif" for n in range(11)]
+
+    lines = distillery.render_content_tree(logical_paths)
+
+    assert lines[-1] == "└── … and 1 more file"
+
+
+def test_log_content_previews_shows_each_item_as_it_will_be_preserved(
+    tmp_path, monkeypatch, caplog
+):
+    monkeypatch.setattr(distillery, "config", make_video_config(tmp_path))
+    monkeypatch.setattr(athanor, "assess", fake_assess)
+    make_item(tmp_path)
+    source_path = tmp_path / "source"
+    (source_path / "aspace_2.tif").write_bytes(b"tif")
+    assessments = distillery.assess_videos(sorted(source_path.rglob("*.m*")))
+
+    with caplog.at_level(logging.INFO, logger="distillery"):
+        distillery.log_content_previews(source_path, assessments)
+
+    assert [record.getMessage() for record in caplog.records] == [
+        "🌳 aspace_1",
+        "```text",
+        "content/",
+        "├── _metadata-aspace_1.json",
+        "├── reel_FFV1.mkv",
+        "├── reel_Metadata.xml",
+        "├── reel_TRANSCODE.md",
+        "└── reel_access.mp4",
+        "```",
+        "🌳 aspace_2.tif",
+        "```text",
+        "content/",
+        "├── _metadata-aspace_2.json",
+        "└── aspace_2.tif",
+        "```",
+    ]

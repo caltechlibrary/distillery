@@ -8,8 +8,10 @@ import hashlib
 import json
 import logging
 import os
+import posixpath
 import shutil
 import tempfile
+import unicodedata
 
 from pathlib import Path
 from decouple import Config, Csv, RepositoryIni  # pypi: python-decouple
@@ -427,34 +429,58 @@ def build_metadata_filename(archival_object: dict) -> str:
     return f"_metadata-{archival_object['component_id']}.json"
 
 
-def build_version_files(archival_object: dict, filepaths: list) -> tuple:
-    """Return (files, fixity, source_by_logical_path, archival_object_bytes)
+def item_filepaths(item: Path) -> dict:
+    """Return {logical path: source filepath} for one top-level source entry.
+
+    A file at the top level keeps its own name. A directory's name says
+    which archival object it is and is left out, and every file beneath it
+    keeps its path relative to that directory, subdirectories included
+    (ADR 0008). Logical paths use "/" and are sorted.
+    """
+    if item.is_file():
+        return {item.name: item}
+    if not item.is_dir():
+        return {}
+    return {
+        path.relative_to(item).as_posix(): path
+        for path in sorted(item.rglob("*"))
+        if path.is_file()
+    }
+
+
+def build_version_files(
+    archival_object: dict, filepaths_by_logical_path: dict
+) -> tuple:
+    """Return (digests, fixity, source_by_logical_path, archival_object_bytes)
     describing one new OCFL version for archival_object's preservation
     files plus a metadata snapshot (see build_metadata_filename()).
 
-    `files` maps logical path -> sha256 digest (the OCFL manifest digest).
-    `fixity` maps "md5" -> {logical path: md5 digest} (see
-    ADR 0004). `filepaths` always
-    come from a single directory listing (cascflow.execute()), so two
-    entries sharing a filename can't occur -- filesystems already guarantee
-    that (see §4).
+    `filepaths_by_logical_path` maps logical path -> source filepath (see
+    item_filepaths()).
+    `digests` maps logical path -> sha256 digest (the OCFL manifest digest).
+    `fixity` maps "md5" -> {logical path: md5 digest} (see ADR 0004).
     """
-    files = {}
+    digests = {}
     fixity_md5 = {}
     source_by_logical_path = {}
 
-    for filepath in filepaths:
-        digests = chunk_hashes(filepath)
-        files[filepath.name] = digests["sha256"]
-        fixity_md5[filepath.name] = digests["md5"]
-        source_by_logical_path[filepath.name] = filepath
+    for logical_path, filepath in filepaths_by_logical_path.items():
+        file_digests = chunk_hashes(filepath)
+        digests[logical_path] = file_digests["sha256"]
+        fixity_md5[logical_path] = file_digests["md5"]
+        source_by_logical_path[logical_path] = filepath
 
     archival_object_bytes = json.dumps(archival_object, indent=4).encode()
     metadata_filename = build_metadata_filename(archival_object)
-    files[metadata_filename] = hashlib.sha256(archival_object_bytes).hexdigest()
+    digests[metadata_filename] = hashlib.sha256(archival_object_bytes).hexdigest()
     fixity_md5[metadata_filename] = hashlib.md5(archival_object_bytes).hexdigest()
 
-    return files, {"md5": fixity_md5}, source_by_logical_path, archival_object_bytes
+    return (
+        digests,
+        {"md5": fixity_md5},
+        source_by_logical_path,
+        archival_object_bytes,
+    )
 
 
 def resolve_ocfl_user() -> tuple:
@@ -471,9 +497,10 @@ def resolve_ocfl_user() -> tuple:
     return "distillery", "https://github.com/caltechlibrary/distillery"
 
 
-def write_ocfl_version(archival_object: dict, filepaths: list) -> dict:
-    """Add a new OCFL version for archival_object's preservation files plus
-    a metadata snapshot; write it under the OCFL storage root.
+def write_ocfl_version(archival_object: dict, filepaths_by_logical_path: dict) -> dict:
+    """Add a new OCFL version for archival_object's preservation files
+    ({logical path: source filepath}) plus a metadata snapshot; write it under
+    the OCFL storage root.
 
     Builds the new version's content in a temporary staging directory
     (ocfl_staging_root()), then os.rename()s the whole thing into place in
@@ -488,15 +515,15 @@ def write_ocfl_version(archival_object: dict, filepaths: list) -> dict:
     inventory = load_ocfl_inventory(object_root, object_id)
     existing_digests = set(inventory["manifest"].keys())
 
-    files, fixity, source_by_logical_path, archival_object_bytes = build_version_files(
-        archival_object, filepaths
+    digests, fixity, source_by_logical_path, archival_object_bytes = (
+        build_version_files(archival_object, filepaths_by_logical_path)
     )
     metadata_filename = build_metadata_filename(archival_object)
     user_name, user_address = resolve_ocfl_user()
 
     inventory = cascflow.ocfl.add_version(
         inventory,
-        files=files,
+        files=digests,
         created=datetime.datetime.now(datetime.timezone.utc).strftime(
             "%Y-%m-%dT%H:%M:%SZ"
         ),
@@ -512,7 +539,7 @@ def write_ocfl_version(archival_object: dict, filepaths: list) -> dict:
     staging_dir = Path(tempfile.mkdtemp(dir=staging_root))
     try:
         content_dir = staging_dir.joinpath("content")
-        for logical_path, digest in files.items():
+        for logical_path, digest in digests.items():
             if digest in existing_digests:
                 continue
             destination = content_dir.joinpath(logical_path)
@@ -658,13 +685,13 @@ def update_inventory_manifest_note(digital_object: dict, inventory: dict) -> dic
 
 
 def process_archival_object_preservation_files(
-    archival_object: dict, digital_object_uri: str, filepaths: list
+    archival_object: dict, digital_object_uri: str, filepaths_by_logical_path: dict
 ) -> None:
     """Write a new OCFL version for archival_object's preservation files,
     then update ArchivesSpace: a file_version pointing at the object root
     in the vault gateway, plus a regenerated unpublished manifest note
     (see ADR 0005)."""
-    inventory = write_ocfl_version(archival_object, filepaths)
+    inventory = write_ocfl_version(archival_object, filepaths_by_logical_path)
 
     file_versions = [construct_vault_file_version(inventory)]
     cascflow.save_digital_object_file_versions(archival_object, file_versions)
@@ -697,18 +724,19 @@ def validate_settings_for_preservation(settings_validation_results: dict) -> Non
 
 
 def validate_digital_files_for_preservation(validation_results: dict) -> None:
-    # Distillery writes a _metadata-{component_id}.json snapshot into each
-    # OCFL version (ADR 0003); a source file with that
-    # exact name would silently collide with it. Relies on each top-level
-    # source entry's own name (entry.stem) being byte-identical to its
-    # component_id -- true today (both come from the same ArchivesSpace
-    # lookup), but nothing enforces it explicitly.
+    # Distillery writes a _metadata-{component_id}.json snapshot at the top
+    # of each OCFL version's content (ADR 0003); a source file with that
+    # exact name directly in the item directory would silently collide
+    # with it. One in a subdirectory has its own logical path and doesn't.
+    # Relies on each top-level source entry's own name (entry.stem) being
+    # byte-identical to its component_id -- true today (both come from the
+    # same ArchivesSpace lookup), but nothing enforces it explicitly.
     def validate_no_reserved_filename_conflicts(source_path: Path) -> None:
         conflicts = sorted(
-            str(filepath)
+            str(entry.joinpath(f"_metadata-{entry.stem}.json"))
             for entry in source_path.iterdir()
             if entry.is_dir()
-            for filepath in entry.rglob(f"_metadata-{entry.stem}.json")
+            and entry.joinpath(f"_metadata-{entry.stem}.json").is_file()
         )
         if conflicts:
             message = "❌ RESERVED FILENAME '_metadata-*.json' FOUND IN SOURCE FILES"
@@ -807,10 +835,23 @@ def validate_digital_files_for_preservation(validation_results: dict) -> None:
     ineligible_archival_objects = validation_results.get(
         "ineligible_archival_objects", []
     )
-    nested_directories = validation_results.get("nested_directories", [])
-    empty_directories = validation_results.get("empty_directories", [])
-    file_count = validation_results.get("file_count", 0)
-    source_path = validation_results.get("source_path")
+    # cascflow's own file count and nested and empty directory lists look
+    # only one level down; Distillery preserves subdirectories (ADR 0008),
+    # so it counts every file beneath each item itself.
+    source_path = validation_results["source_path"]
+    filepaths_by_item = {
+        entry: item_filepaths(entry)
+        for entry in sorted(source_path.iterdir(), key=lambda p: p.name)
+    }
+    file_count = sum(
+        len(filepaths_by_logical_path)
+        for filepaths_by_logical_path in filepaths_by_item.values()
+    )
+    empty_items = [
+        entry
+        for entry, filepaths_by_logical_path in filepaths_by_item.items()
+        if entry.is_dir() and not filepaths_by_logical_path
+    ]
     ## messaging
     if eligible_archival_objects:
         logger.info(
@@ -831,21 +872,131 @@ def validate_digital_files_for_preservation(validation_results: dict) -> None:
         for ineligible_archival_object in ineligible_archival_objects:
             logger.error(f"❌ {ineligible_archival_object['detail']}")
         raise cascflow.ValidationFailed(message)
-    if nested_directories:
-        message = "❌ NESTED DIRECTORIES FOUND"
-        logger.error(message)
-        for nested_directory in nested_directories:
-            logger.error(f"❌ {nested_directory}")
-        raise cascflow.ValidationFailed(message)
-    if empty_directories:
+    if empty_items:
         message = "❌ EMPTY DIRECTORIES FOUND"
         logger.error(message)
-        for empty_directory in empty_directories:
-            logger.error(f"❌ {empty_directory}")
+        for empty_item in empty_items:
+            logger.error(f"❌ {empty_item}")
         raise cascflow.ValidationFailed(message)
-    if isinstance(source_path, Path):
-        validate_no_reserved_filename_conflicts(source_path)
-        validate_available_storage_for_archival_objects(source_path)
+    validate_no_reserved_filename_conflicts(source_path)
+    warn_about_single_directory_items(source_path, filepaths_by_item)
+    warn_about_empty_subdirectories(source_path, filepaths_by_item)
+    warn_about_unportable_paths(filepaths_by_item)
+    validate_available_storage_for_archival_objects(source_path)
+
+
+def warn_about_single_directory_items(
+    source_path: Path, filepaths_by_item: dict
+) -> None:
+    """Warn about each item directory that holds one directory and nothing
+    else, such as a ZIP’s wrapper folder. It is preserved as it is, which
+    keeps the original files apart from the metadata snapshot; the warning
+    asks someone to check that it is wanted."""
+    for entry in filepaths_by_item:
+        if not entry.is_dir():
+            continue
+        children = list(entry.iterdir())
+        if len(children) == 1 and children[0].is_dir():
+            logger.warning(
+                f"⚠️ ONLY ONE DIRECTORY IN {entry.name}; ITS FILES WILL BE "
+                f"PRESERVED UNDER content/{children[0].name}/"
+            )
+
+
+def warn_about_empty_subdirectories(source_path: Path, filepaths_by_item: dict) -> None:
+    """Warn about directories inside an item that hold no files at any
+    depth. OCFL records files, not directories, so they are not preserved.
+    Lists only the outermost of each set of nested empty directories."""
+    empty_directories = []
+    for entry, filepaths_by_logical_path in filepaths_by_item.items():
+        if not entry.is_dir():
+            continue
+        # every directory that holds a file at some depth
+        holding_files = {
+            parent
+            for logical_path in filepaths_by_logical_path
+            for parent in Path(logical_path).parents
+        }
+        for directory in sorted(path for path in entry.rglob("*") if path.is_dir()):
+            relative = directory.relative_to(entry)
+            if relative in holding_files:
+                continue
+            if any(directory.is_relative_to(empty) for empty in empty_directories):
+                continue
+            empty_directories.append(directory)
+    if empty_directories:
+        logger.warning("⚠️ EMPTY DIRECTORIES WILL NOT BE PRESERVED")
+        for directory in empty_directories:
+            logger.warning(f"⚠️ {directory.relative_to(source_path)}/")
+
+
+# A logical path longer than this may not fit when the object is copied out
+# of preservation storage: the object's own path inside the storage root,
+# such as "b3x/q7z/b3xq7z/v0001/content/", adds 29 characters, and Windows
+# still limits a full path to 260 by default.
+LONG_LOGICAL_PATH_CHARACTERS = 200
+# Most filesystems, the NAS's included, limit one name to 255 bytes.
+LONG_NAME_BYTES = 255
+# Characters Windows and SMB can't store in a name. Through SMB, macOS
+# stores them as look-alike private-use characters instead, so the name
+# a person sees elsewhere no longer matches.
+WINDOWS_RESERVED_CHARACTERS = set('<>:"\\|?*')
+
+
+def path_portability_problems(logical_path: str) -> list:
+    """Return the reasons a logical path may not copy cleanly to another
+    filesystem, or an empty list."""
+    problems = []
+    if not unicodedata.is_normalized("NFC", logical_path):
+        problems.append(
+            "not in Unicode NFC form, so it may not match the same name typed "
+            "or copied on another system"
+        )
+    if len(logical_path) > LONG_LOGICAL_PATH_CHARACTERS:
+        problems.append(
+            f"{len(logical_path)} characters long, over {LONG_LOGICAL_PATH_CHARACTERS}"
+        )
+    for name in logical_path.split("/"):
+        if len(name.encode()) > LONG_NAME_BYTES:
+            problems.append(f"a name over {LONG_NAME_BYTES} bytes: {name}")
+        reserved = sorted(
+            {c for c in name if c in WINDOWS_RESERVED_CHARACTERS or ord(c) < 32}
+        )
+        if reserved:
+            problems.append(
+                f"characters Windows can’t store in {name!r}: "
+                + " ".join(repr(c) for c in reserved)
+            )
+        if name.endswith((" ", ".")):
+            problems.append(f"a name ending in a space or period: {name!r}")
+    return problems
+
+
+def warn_about_unportable_paths(filepaths_by_item: dict) -> None:
+    """Warn about logical paths that may not copy cleanly to another
+    filesystem, and about paths in one item that differ only in letter case
+    or Unicode form, which overwrite each other on a filesystem that
+    doesn’t tell them apart, such as macOS’s by default."""
+    unportable = []
+    lookalikes = []
+    for entry, filepaths_by_logical_path in filepaths_by_item.items():
+        seen = {}
+        for logical_path in filepaths_by_logical_path:
+            for problem in path_portability_problems(logical_path):
+                unportable.append((entry.name, logical_path, problem))
+            key = unicodedata.normalize("NFC", logical_path).casefold()
+            if key in seen:
+                lookalikes.append((entry.name, seen[key], logical_path))
+            else:
+                seen[key] = logical_path
+    if unportable:
+        logger.warning("⚠️ PATHS THAT MAY NOT COPY CLEANLY TO OTHER SYSTEMS")
+        for item_name, logical_path, problem in unportable:
+            logger.warning(f"⚠️ {item_name}: {logical_path} is {problem}")
+    if lookalikes:
+        logger.warning("⚠️ PATHS THAT DIFFER ONLY IN LETTER CASE OR UNICODE FORM")
+        for item_name, first, second in lookalikes:
+            logger.warning(f"⚠️ {item_name}: {first} and {second}")
 
 
 def assess_videos(filepaths: list) -> dict:
@@ -891,8 +1042,9 @@ def check_video_assessments(assessments: dict) -> None:
         raise cascflow.ValidationFailed(message)
 
 
-def validate_videos_for_preservation(source_path: Path) -> None:
-    """Report what will happen to each video in the batch (ADR 0007).
+def validate_videos_for_preservation(source_path: Path) -> dict:
+    """Report what will happen to each video in the batch (ADR 0007), and
+    return the assessments (see assess_videos()).
 
     Logged at INFO, so the plan appears in the validation comment that
     archivists approve.
@@ -909,6 +1061,64 @@ def validate_videos_for_preservation(source_path: Path) -> None:
             f"🎞️ PRESERVE AS IS: {assessment.path.relative_to(source_path)} ({assessment.reason})"
         )
     check_video_assessments(assessments)
+    return assessments
+
+
+# A preview lists this many files in each directory, then a count of the
+# rest, so that a directory of hundreds of images doesn't bury the
+# structure.
+PREVIEW_FILES_PER_DIRECTORY = 10
+
+
+def render_content_tree(logical_paths: list) -> list:
+    """Return `tree`-style lines for the given logical paths under a
+    `content/` root, directories marked with a trailing "/"."""
+    root = {}
+    for logical_path in logical_paths:
+        node = root
+        *directories, name = logical_path.split("/")
+        for directory in directories:
+            node = node.setdefault(directory + "/", {})
+        node[name] = None
+
+    lines = ["content/"]
+
+    def walk(node: dict, prefix: str) -> None:
+        names = sorted(node, key=lambda name: name.rstrip("/"))
+        file_names = [name for name in names if node[name] is None]
+        hidden = set(file_names[PREVIEW_FILES_PER_DIRECTORY:])
+        entries = [name for name in names if name not in hidden]
+        if hidden:
+            noun = "file" if len(hidden) == 1 else "files"
+            entries.append(f"… and {len(hidden)} more {noun}")
+        for index, name in enumerate(entries):
+            last = index == len(entries) - 1
+            lines.append(f"{prefix}{'└── ' if last else '├── '}{name}")
+            if node.get(name) is not None:
+                walk(node[name], prefix + ("    " if last else "│   "))
+
+    walk(root, "")
+    return lines
+
+
+def log_content_previews(source_path: Path, assessments: dict) -> None:
+    """Log, for each item, the tree of what its OCFL version’s content/
+    directory will hold: its files, with videos replaced as
+    planned_logical_paths() describes, and the metadata snapshot. Each
+    tree is a fenced code block, so it keeps its layout in the GitHub
+    issue comment that shows the validation results."""
+    for entry in sorted(source_path.iterdir(), key=lambda p: p.name):
+        filepaths_by_logical_path = item_filepaths(entry)
+        if not filepaths_by_logical_path:
+            continue
+        logical_paths = planned_logical_paths(
+            filepaths_by_logical_path, assessments
+        ) + [build_metadata_filename({"component_id": entry.stem})]
+        logger.info(f"🌳 {entry.name}")
+        logger.info("```text")
+        for line in render_content_tree(logical_paths):
+            logger.info(line)
+        logger.info("```")
 
 
 def verified_checksum_files(videos: list, filepaths: list) -> set:
@@ -936,46 +1146,116 @@ def verified_checksum_files(videos: list, filepaths: list) -> set:
     return checksum_files
 
 
+def sibling_logical_path(logical_path: str, name: str) -> str:
+    """Return the logical path of a file named `name` in the same directory
+    as `logical_path`."""
+    parent = posixpath.dirname(logical_path)
+    return f"{parent}/{name}" if parent else name
+
+
+def preserved_video_names(assessments: dict, filepaths_by_logical_path: dict) -> dict:
+    """Return {source path: [names]} for each video in
+    `filepaths_by_logical_path` that is transcoded, naming the FFV1 MKV and
+    TRANSCODE.md log that replace it,
+    and {source path: []} for each video's .md5 file that is dropped.
+
+    Videos preserved as they are stay, and their .md5 files are dropped
+    once checked; transcoded videos are replaced, and their .md5 files are
+    dropped too, since Athanor records both checksums in the log.
+    """
+    present = set(filepaths_by_logical_path.values())
+    replaced = {}
+    for transcoded, group in ((True, "transcode"), (False, "keep")):
+        for assessment in assessments[group]:
+            video = assessment.path
+            if video not in present:
+                continue
+            checksum_file = video.with_name(f"{video.name}.md5")
+            if checksum_file in present:
+                replaced[checksum_file] = []
+            if transcoded:
+                replaced[video] = [
+                    path.name for path in athanor.output_paths(video, video.parent)
+                ]
+    return replaced
+
+
+def planned_logical_paths(filepaths_by_logical_path: dict, assessments: dict) -> list:
+    """Return the sorted logical paths an item's OCFL version will hold,
+    not counting the metadata snapshot: `filepaths_by_logical_path` with
+    each uncompressed video replaced by its FFV1 MKV and log, and every video's .md5 file
+    left out (ADR 0007)."""
+    replaced = preserved_video_names(assessments, filepaths_by_logical_path)
+    planned = []
+    for logical_path, path in filepaths_by_logical_path.items():
+        if path in replaced:
+            planned.extend(
+                sibling_logical_path(logical_path, name) for name in replaced[path]
+            )
+        else:
+            planned.append(logical_path)
+    return sorted(planned)
+
+
 @contextlib.contextmanager
-def transcoded_videos(filepaths: list):
-    """Yield filepaths with each uncompressed video replaced by its verified
-    FFV1 MKV and TRANSCODE.md log (ADR 0007), and with every video’s .md5
-    file left out.
+def transcoded_videos(filepaths_by_logical_path: dict):
+    """Yield `filepaths_by_logical_path` with each uncompressed
+    video replaced by its verified FFV1 MKV and TRANSCODE.md log (ADR
+    0007), and with every video’s .md5 file left out. The MKV and log take
+    the video’s place in its own directory.
 
     Athanor checks each transcoded video against its .md5 file and records
     both checksums in the log; each video preserved as it is gets checked
     here, and the inventory’s fixity block carries its MD5 from then on. Any
     failure raises, which stops the batch before anything is written. The
-    MKVs are built in a working directory under ocfl_staging_root(), on the
-    same volume the OCFL version is copied to, and removed on exit.
+    MKVs are built in working directories under ocfl_staging_root(), on the
+    same volume the OCFL version is copied to, one for each video so that
+    videos of the same name in different directories don’t collide, and
+    removed on exit.
     """
+    filepaths = list(filepaths_by_logical_path.values())
     assessments = assess_videos(filepaths)
     check_video_assessments(assessments)
     checksum_files = verified_checksum_files(
         [assessment.path for assessment in assessments["keep"]], filepaths
     )
     if not assessments["transcode"]:
-        yield [path for path in filepaths if path not in checksum_files]
+        yield {
+            logical_path: path
+            for logical_path, path in filepaths_by_logical_path.items()
+            if path not in checksum_files
+        }
         return
+
+    logical_path_by_source = {
+        path: logical_path for logical_path, path in filepaths_by_logical_path.items()
+    }
+    # a transcoded video's MKV or log can't take the name of a file
+    # already beside it, or of another video's
+    planned = planned_logical_paths(filepaths_by_logical_path, assessments)
+    conflicts = sorted({path for path in planned if planned.count(path) > 1})
+    if conflicts:
+        message = (
+            f"❌ TRANSCODED FILENAME ALREADY IN SOURCE FILES: {', '.join(conflicts)}"
+        )
+        logger.error(message)
+        raise cascflow.ValidationFailed(message)
 
     staging_root = ocfl_staging_root()
     staging_root.mkdir(parents=True, exist_ok=True)
     work_dir = Path(tempfile.mkdtemp(dir=staging_root))
     try:
-        names = {path.name for path in filepaths}
         replacements = {}
-        for assessment in assessments["transcode"]:
-            planned = athanor.output_paths(assessment.path, work_dir)
-            conflicts = sorted(path.name for path in planned if path.name in names)
-            if conflicts:
-                message = f"❌ TRANSCODED FILENAME ALREADY IN SOURCE FILES: {', '.join(conflicts)}"
-                logger.error(message)
-                raise cascflow.ValidationFailed(message)
-            logger.info(f"⏳ TRANSCODING TO FFV1: {assessment.path.name}")
+        for number, assessment in enumerate(assessments["transcode"]):
+            video_dir = work_dir.joinpath(str(number))
+            video_dir.mkdir()
+            logger.info(
+                f"⏳ TRANSCODING TO FFV1: {logical_path_by_source[assessment.path]}"
+            )
             try:
                 result = athanor.transcode(
                     assessment.path,
-                    work_dir,
+                    video_dir,
                     ffmpeg=config("FFMPEG_PATH"),
                     ffprobe=config("FFPROBE_PATH"),
                     assessment=assessment,
@@ -993,16 +1273,16 @@ def transcoded_videos(filepaths: list):
                 f"({result.source_bytes / (1024**3):.2f} GiB → {result.output_bytes / (1024**3):.2f} GiB)"
             )
             replacements[assessment.path] = [result.output, result.log]
-            names.update(path.name for path in replacements[assessment.path])
 
         checksum_files |= {path.with_name(f"{path.name}.md5") for path in replacements}
-        preserved = []
-        for path in filepaths:
+        preserved = {}
+        for logical_path, path in filepaths_by_logical_path.items():
             if path in replacements:
-                preserved.extend(replacements[path])
+                for output in replacements[path]:
+                    preserved[sibling_logical_path(logical_path, output.name)] = output
             elif path not in checksum_files:
-                preserved.append(path)
-        yield sorted(preserved, key=lambda path: path.name)
+                preserved[logical_path] = path
+        yield dict(sorted(preserved.items()))
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
 
@@ -1034,32 +1314,38 @@ def main():
         validate_ocfl_storage_root()
         validation_results = cascflow.validate_digital_files(args.context)
         validate_digital_files_for_preservation(validation_results)
-        validate_videos_for_preservation(validation_results["source_path"])
+        assessments = validate_videos_for_preservation(
+            validation_results["source_path"]
+        )
+        log_content_previews(validation_results["source_path"], assessments)
     elif args.workflow == "preservation" and args.command == "execute":
         initialize_ocfl_storage_root()
         batch_set_id = datetime.datetime.now().strftime("%Y-%m-%d-%H%M%S")
         for (
             batch_directory,
             stage_2_path_obj,
-            filepaths,
+            _top_level_filepaths,
             archival_object,
             arrangement,
         ) in cascflow.execute(args.context, batch_set_id, "preservation"):
             files_to_remove = config("FILES_TO_REMOVE", default="", cast=Csv())
             if not isinstance(files_to_remove, list):
                 files_to_remove = []
-            preservation_filepaths = sorted(
-                (
-                    filepath
-                    for filepath in filepaths
-                    if filepath.name not in files_to_remove
-                ),
-                key=lambda filepath: filepath.name,
-            )
+            # cascflow yields only an item's top-level files; Distillery
+            # preserves every file beneath it (ADR 0008)
+            filepaths_by_logical_path = {
+                logical_path: filepath
+                for logical_path, filepath in item_filepaths(stage_2_path_obj).items()
+                if filepath.name not in files_to_remove
+            }
             # transcode before changing anything in ArchivesSpace, so a
             # failed transcode stops the batch with nothing half done
-            with transcoded_videos(preservation_filepaths) as preservation_filepaths:
-                logger.debug(f"🐞 PRESERVATION FILEPATHS: {preservation_filepaths}")
+            with transcoded_videos(
+                filepaths_by_logical_path
+            ) as filepaths_by_logical_path:
+                logger.debug(
+                    f"🐞 PRESERVATION FILES: {list(filepaths_by_logical_path)}"
+                )
                 # Mint ARK (or skip if already exists); this also sets external_ark_url
                 # on archival_object -- must happen before ensure_digital_object(),
                 # since a newly-created digital_object’s id is derived from the ARK
@@ -1074,9 +1360,9 @@ def main():
                     logger.debug(
                         f"☑️  ARCHIVAL OBJECT UPDATED WITH external_ark_url: {archival_object['uri']}"
                     )
-                if preservation_filepaths:
+                if filepaths_by_logical_path:
                     process_archival_object_preservation_files(
-                        archival_object, digital_object_uri, preservation_filepaths
+                        archival_object, digital_object_uri, filepaths_by_logical_path
                     )
             cascflow.move_to_stage_3(stage_2_path_obj, batch_directory)
     elif args.workflow == "backup":

@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `preservation validate` and `preservation execute` accept subdirectories inside an item directory, as born-digital material often has them. The item directory’s name is left out, and every file beneath it keeps its path relative to that directory under `content/`, so flat items are preserved as before ([ADR 0008](docs/decisions/0008-preserve-subdirectories-within-an-item.md))
+- `preservation validate` shows a `tree`-style preview of each item’s `content/`, and warns about an item that holds one directory and nothing else, empty subdirectories (which aren’t preserved), and paths that may not copy cleanly to other systems or that differ only in letter case or Unicode form
+- an uncompressed video in a subdirectory is transcoded to FFV1, and its MKV and log are preserved in that subdirectory in its place; videos with the same name in different subdirectories are transcoded apart
+
+### Changed
+
+- a file named like the metadata snapshot, `_metadata-<component_id>.json`, stops validation only at the top of its item, since one in a subdirectory doesn’t collide with the snapshot
+
 ## [4.1.1] - 2026-12-11
 
 ### Fixed
